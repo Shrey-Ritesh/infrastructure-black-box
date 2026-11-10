@@ -1,0 +1,46 @@
+# Detection configuration. Tune ONLY on training runs, never on held-out test runs.
+
+windowing:
+  window_s: 5.0            # feature window length
+  min_valid_fraction: 0.8  # windows with less valid data are flagged low-quality
+
+baseline:
+  # Used when no stored asset baseline exists: the first N seconds of a run are
+  # treated as calibration (must be normal operation).
+  calibration_s: 120
+  std_floor_fraction: 0.005 # sigma floor = fraction of |mean| (avoid divide-by-tiny)
+
+rules:
+  # Each rule uses ONE of: z (z-score vs baseline), delta (offset from baseline mean) or abs (absolute value),
+  # plus persistence (consecutive windows to open) and clear (consecutive normal windows to close).
+  vibration_rms_high:   {feature: vib_rms_mean,   direction: high, z: 5.0, persist: 3, clear: 4, severity: warning}
+  vibration_impulsive:  {feature: vib_crest,      direction: high, z: 5.0, persist: 3, clear: 4, severity: warning}
+  current_high:         {feature: current_a_mean, direction: high, z: 5.0, persist: 3, clear: 4, severity: warning}
+  rpm_drop:             {feature: rpm_mean,       direction: low,  z: 5.0, persist: 3, clear: 4, severity: warning}
+  rpm_unstable:         {feature: rpm_cv,         direction: high, z: 5.0, persist: 3, clear: 4, severity: warning}
+  flow_drop:            {feature: flow_lpm_mean,  direction: low,  z: 5.0, persist: 3, clear: 4, severity: critical}
+  # Temperature uses a trend (degC/min over the last trend_windows windows) instead of a z-score,
+  # because a slow rise matters before the absolute value becomes abnormal.
+  temperature_rising:   {feature: temp_c_trend,   direction: high, abs: 0.6, persist: 3, clear: 4, severity: warning, trend_windows: 12}
+  temperature_high:     {feature: temp_c_mean,    direction: high, delta: 8.0, persist: 3, clear: 4, severity: critical}  # degC above baseline
+
+data_quality:
+  frozen_channels: [vib_rms, current_a, temp_c, rpm]  # channels expected to show noise
+  frozen_std_epsilon: 1.0e-9
+  frozen_persist: 3
+  dropout_fraction: 0.2     # window flagged if >20% of a channel's samples are invalid
+  dropout_persist: 2
+
+isolation_forest:
+  enabled: true
+  contamination: 0.01
+  score_threshold: -0.12    # sklearn decision_function; lower = more anomalous
+  persist: 4
+  clear: 4
+
+incidents:
+  # An incident opens when >= min_distinct_event_types distinct events are active
+  # or any 'critical' event fires. Events from lookback_s before the trigger are included.
+  min_distinct_event_types: 2
+  lookback_s: 600
+  close_after_quiet_s: 120

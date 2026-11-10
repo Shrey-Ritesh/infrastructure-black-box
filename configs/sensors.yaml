@@ -1,0 +1,55 @@
+# Sensor channel definitions.
+# Each packet from the ESP32 (or the simulator) carries one value per channel.
+# valid_min / valid_max are physical plausibility limits used by the validator,
+# NOT fault thresholds. Adjust them once the real sensors are calibrated.
+
+asset:
+  asset_id: motor-01
+  name: "Bench DC motor #1"
+  kind: dc_motor          # dc_motor | pump
+  nominal_rpm: 3000
+  nominal_voltage_v: 12
+
+sample_rate_hz: 10        # packets per second sent by the ESP32
+
+channels:
+  vib_rms:
+    unit: g
+    description: "Vibration RMS over the ESP32's 1 kHz accelerometer burst (MPU6050/ADXL345)"
+    valid_min: 0.0
+    valid_max: 16.0
+  vib_peak:
+    unit: g
+    description: "Peak |acceleration| over the same burst (used for crest factor)"
+    valid_min: 0.0
+    valid_max: 16.0
+  current_a:
+    unit: A
+    description: "Motor current (ACS712 / INA219)"
+    valid_min: 0.0
+    valid_max: 5.0
+  temp_c:
+    unit: degC
+    description: "Motor casing temperature (DS18B20), fixed mounting location"
+    valid_min: -10.0
+    valid_max: 120.0
+  rpm:
+    unit: rpm
+    description: "Shaft speed (hall sensor / optical slot sensor)"
+    valid_min: 0.0
+    valid_max: 12000.0
+  flow_lpm:
+    unit: L/min
+    description: "Flow (pump configuration only; null for motor bench)"
+    valid_min: 0.0
+    valid_max: 60.0
+    optional: true
+
+transport:
+  serial:
+    port: /dev/ttyUSB0     # macOS: /dev/cu.usbserial-XXXX or /dev/cu.SLAB_USBtoUART
+    baud: 115200
+  mqtt:
+    host: localhost
+    port: 1883
+    topic: ibb/motor-01/telemetry

@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.env
+data/*.db
+data/*.db-*
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+reports/incident_reports/*
+reports/evaluation/*
+!reports/incident_reports/.gitkeep
+!reports/evaluation/.gitkeep
+.pytest_cache/
