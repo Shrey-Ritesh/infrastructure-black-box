@@ -1,5 +1,24 @@
 # Build Plan
 
+> **Status: M0–M12 implemented** on branch `simulator-build`. Each milestone below lists where it lives in
+> the code. Validation results for a 12 h normal day are in the README.
+
+| # | Implemented in |
+|---|---|
+| M0 | `core/clock.py`, `core/rng.py`, `core/envelope.py`, `core/unit.py`, `core/config.py`, `io/publishers.py`, `cli.py` |
+| M1 | `instrumentation/sensor.py`, `instrumentation/control.py` |
+| M2 | `units/reheat.py` |
+| M3 | `units/mill.py` |
+| M4 | `units/caster.py` |
+| M5 | `units/lf.py`, `plant/ladles.py` |
+| M6 | `units/eaf.py` |
+| M7 | `plant/plant.py`, `plant/material.py` |
+| M8 | `units/utilities.py` |
+| M9 | `scenarios/engine.py`, `configs/scenarios/*.yaml` (18 scenarios) |
+| M10 | `io/commands.py`, `configs/plant.yaml → commands` |
+| M11 | `validate.py` (`steelsim validate`) |
+| M12 | `Dockerfile`, `docker-compose.yml`, `dataset.py` (`steelsim dataset`), [ADAPTER_SPEC.md](ADAPTER_SPEC.md) |
+
 The simulator is built in milestones. Each one ends with something that runs, streams data and
 has tests, so the server side can start consuming telemetry early instead of waiting for the
 whole plant.
@@ -217,13 +236,16 @@ parameters**, never output values directly. The resulting telemetry follows from
 scenario: summer_high_output
 duration: 12h
 seed: 7
-ambient: {preset: india_summer}
-production: {target_tph: 160, grades: [SAE1008, SAE1020], hot_charge_ratio: 0.6}
+plant:
+  ambient: {climate: india_summer}
+  production: {grades: [SAE1008, SAE1020], hot_charge_ratio: 0.6}
 conditions:
-  - {at: "02:00", set: eaf.scrap_mix, value: {heavy: 0.5, shredded: 0.3, dri: 0.2}}
+  - {at: "00:00", set: plant.target_tph, value: 122}
+  - {at: "02:00", set: eaf.scrap_mix, value: {heavy: 0.5, shredded: 0.3, pig_iron: 0.0, dri: 0.2}}
   - {at: "04:30", ramp: caster.spray_zone3.nozzle_capacity, to: 0.7, over: 2h}
-  - {at: "07:00", set: utilities.cooling_tower.fan2, value: off}
-  - {at: "09:00", set: reheat.zone2.burner3, value: unavailable}
+  - {at: "07:00", set: utilities.cooling_tower.fan2, value: false}
+  - {at: "09:00", set: reheat.heating.burners_out, value: 1}
+  - {at: "11:00", maintenance: caster.spray_zone3}
 ```
 
 Kinds of conditions

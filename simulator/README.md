@@ -14,24 +14,51 @@ EAF (melt scrap) → Ladle Furnace (refine) → Continuous Caster → Reheating 
 > setpoints, batch events) under the conditions a scenario sets. Detecting abnormal behaviour
 > and proposing a fix for a human is **Phase 2** and lives on the server side
 > (the existing `src/ibb` pipeline). Nothing in `simulator/` makes or labels any judgement
-> about the telemetry it sends.
+> about the telemetry it sends; a test (`test_simulation_only_no_judgement_in_stream`) enforces it.
+
+## Quick start
+
+```bash
+cd simulator
+pip install -e ".[mqtt,dev]"
+
+steelsim scenarios                                   # list the 18 scenarios
+steelsim run -s quick_check -o stdout | head         # 30 simulated minutes to the terminal
+steelsim run -s normal_day -d 12h -o jsonl://runs/day.jsonl --scenario-log runs/day.scenario.jsonl
+steelsim validate runs/day.jsonl --plots runs/plots  # plausibility checks + PNG plots
+steelsim signals                                     # every published signal (287)
+pytest                                               # 28 tests, ~1 min
+```
+
+Live, with an MQTT broker (Docker):
+
+```bash
+docker compose up            # mosquitto + simulator (normal_day at 60x)
+mosquitto_sub -h localhost -t 'plant/#' -v
+# send a command (what a human-approved fix would do in Phase 2):
+mosquitto_pub -h localhost -t plant/steel01/commands -m '{"cmd_id":"c1","target":"caster.casting_speed_sp_mpm","value":0.85}'
+```
+
+Without Docker: `steelsim run -s normal_day --speed 60 -o mqtt://localhost:1883 --mqtt-commands mqtt://localhost:1883`.
+
+`--speed 1` is real time, `--speed 60` one simulated minute per second, `--speed 0` (default) as fast as
+possible (~400× real time on a laptop for the whole plant).
 
 ## Documents
 
 | File | What it covers |
 |---|---|
-| [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md) | Milestone-by-milestone build plan (M0–M12), with deliverables and done-criteria for each |
-| [docs/TELEMETRY.md](docs/TELEMETRY.md) | Every metric each plant unit sends, its unit, rate and how it is generated, plus the message format and MQTT topics |
-| [docs/PHYSICS.md](docs/PHYSICS.md) | The models behind the numbers: heat balances, controllers, sensor layer, and typical operating values |
+| [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md) | Milestones M0–M12, done-criteria, and where each one is implemented |
+| [docs/TELEMETRY.md](docs/TELEMETRY.md) | What each unit sends, how each value is generated, message formats and MQTT topics |
+| [docs/SIGNALS.md](docs/SIGNALS.md) | Generated catalogue of all 287 signals (unit, rate, setpoint) |
+| [docs/PHYSICS.md](docs/PHYSICS.md) | The models behind the numbers and the typical operating values used for validation |
+| [docs/ADAPTER_SPEC.md](docs/ADAPTER_SPEC.md) | Phase 2 hand-off: how `src/ibb` should ingest steelsim data |
 
 ## How it fits this repository
 
 The rest of this repo (`src/ibb`) is the **server**: acquisition → features → detection →
-incident memory → investigator → human review. Today it is fed by a small motor/pump bench
-simulator (`src/ibb/acquisition/simulator.py`) or by an ESP32.
-
-`simulator/` is a **separate, self-contained package** that produces a much richer industrial
-data source. It does not import from or change `src/ibb`. The two connect only through the wire:
+incident memory → investigator → human review. `simulator/` is a **separate, self-contained package**.
+It does not import from or change `src/ibb`; the two connect only through the wire:
 
 ```
 simulator/ (steelsim)                         src/ibb (server, Phase 2)
@@ -42,37 +69,53 @@ simulator/ (steelsim)                         src/ibb (server, Phase 2)
 │ command listener  ◀──────────┼─────────────┤ approved setpoint changes       │
 └──────────────────────────────┘             └─────────────────────────────────┘
           │
-          └── scenario log (conditions applied, for Phase 2 evaluation only; never sent on telemetry topics)
+          └── scenario log (conditions applied, for Phase 2 evaluation only; never on telemetry topics)
 ```
 
-## Planned layout
+## Scenarios
+
+Scenarios (`configs/scenarios/*.yaml`) change plant **inputs and physical parameters**, never output values;
+the telemetry follows from the physics. There are normal ones (day, monsoon, winter, high output, low output,
+grade changes, hot/cold charging, high-DRI scrap) and ones that change equipment or instrument condition
+(equipment wear over a week, constrained cooling water, spray nozzle restriction, burner outage, EAF panel
+water, porous plug wear, air-meter error, instrument drift/freeze/dropout). Write your own: see the docstring in
+`src/steelsim/scenarios/engine.py`. Any parameter can be addressed as `unit.parameter`
+(e.g. `caster.spray_zone3.nozzle_capacity`, `reheat.heating.burners_out`, `caster.sensor.tundish_temp_c.drift_rate`).
+
+## Validation (12 h `normal_day`, seed 11)
+
+| check | value | typical |
+|---|---|---|
+| EAF tap-to-tap | 53.4 min | 45–60 |
+| EAF tap temperature | 1635 °C | 1620–1650 |
+| EAF electrical energy | 442 kWh/t | 350–450 |
+| LF treatment time | 41 min | 25–70 |
+| Tundish superheat (median) | 18 °C | 15–35 |
+| Mould level std | 0.95 mm | < 3 |
+| Mould water ΔT (broad face) | 5.3 °C | 5–10 |
+| Shell thickness at mould exit | 15 mm | 10–25 |
+| Metallurgical length | 13.4 m | 10–25 |
+| Slab discharge temperature | 1236 °C | 1200–1250 |
+| Reheat fuel use | 1.1 GJ/t | 0.9–1.7 |
+| Finishing / coiling temperature | 882 / 598 °C | 850–900 / 550–650 |
+
+These are plausibility checks against typical published values, not a calibration to a specific plant.
+
+## Layout
 
 ```
 simulator/
-  README.md
-  pyproject.toml                 own package: steelsim (numpy, simpy, pyyaml, paho-mqtt)
-  docs/                          this plan
-  configs/
-    plant.yaml                   equipment sizes, nominal setpoints, sensor specs, sample rates
-    scenarios/*.yaml             operating-condition scenarios
+  pyproject.toml, Dockerfile, docker-compose.yml
+  configs/plant.yaml             equipment sizes, nominal setpoints, accepted commands
+  configs/scenarios/*.yaml       operating-condition scenarios
+  examples/commands.jsonl        timed commands for --commands-file
   src/steelsim/
-    core/                        clock, RNG, base Unit, signal registry, message envelope
-    instrumentation/             sensor models, PID, actuators (valves, drives)
-    units/                       eaf.py, ladle.py, caster.py, reheat.py, mill.py, utilities.py
-    plant/                       SimPy orchestration: heats, ladles, slabs, coils, crane/transfer
-    scenarios/                   scenario loader and condition scheduler
-    io/                          publishers (stdout, JSONL, MQTT), command listener
-    cli.py                       steelsim run | replay | validate
+    core/                        clock, RNG streams, message envelope, Unit base, steel properties, config
+    instrumentation/             sensor model (noise, lag, drift, quantisation, dropout), PID, valves
+    units/                       eaf.py, lf.py, caster.py, reheat.py, mill.py, utilities.py
+    plant/                       plant.py (SimPy orchestration), ladles.py, material.py
+    scenarios/engine.py          scenario loader and runner (+ separate scenario log)
+    io/                          publishers (stdout, JSONL, MQTT), command processor
+    runner.py, cli.py, validate.py, dataset.py, testing.py
   tests/
-  tools/                         plotting and sanity-check scripts
-  docker-compose.yml             mosquitto + simulator
-```
-
-## Planned usage (once built)
-
-```bash
-cd simulator && pip install -e ".[mqtt,dev]"
-steelsim run --scenario normal_day --speed 60 --out mqtt://localhost:1883
-steelsim run --scenario summer_high_output --duration 8h --out jsonl://runs/summer.jsonl
-steelsim validate runs/summer.jsonl        # plots and physical sanity checks (energy, mass, ranges)
 ```

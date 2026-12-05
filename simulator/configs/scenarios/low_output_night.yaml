@@ -1,0 +1,8 @@
+scenario: low_output_night
+description: Reduced output overnight (power tariff); slower casting and furnace pace, thicker products.
+duration: 12h
+seed: 21
+conditions:
+  - {at: "00:00", set: caster.casting_speed_sp_mpm, value: 0.82}
+  - {at: "00:00", set: plant.target_tph, value: 95}
+  - {at: "00:00", set: plant.products_mm, value: [4.0, 6.0, 5.0, 8.0]}

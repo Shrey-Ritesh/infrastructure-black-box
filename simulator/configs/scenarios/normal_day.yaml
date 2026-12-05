@@ -1,0 +1,8 @@
+scenario: normal_day
+description: |
+  A normal 24 h production day in a mild climate. Standard grade mix, about half the slabs hot-charged.
+  Day-to-day variation only (scrap quality, ladle preheat, logistics timing, weather).
+duration: 24h
+seed: 11
+plant:
+  ambient: {climate: india_mild}

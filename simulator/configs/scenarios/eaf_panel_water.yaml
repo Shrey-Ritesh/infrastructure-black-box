@@ -1,0 +1,7 @@
+scenario: eaf_panel_water
+description: Cooling water escaping from EAF wall panel 7 (rising over 20 minutes), panel repaired 90 minutes later.
+duration: 6h
+seed: 35
+conditions:
+  - {at: "03:00", ramp: eaf.panel7.leak_fraction, to: 0.08, over: 20m}
+  - {at: "04:30", maintenance: eaf.panel7}

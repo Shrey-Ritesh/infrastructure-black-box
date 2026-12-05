@@ -1,0 +1,7 @@
+scenario: reheat_burner_outage
+description: Three of eight heating-zone burners out of service for three hours, then restored.
+duration: 8h
+seed: 34
+conditions:
+  - {at: "02:00", set: reheat.heating.burners_out, value: 3}
+  - {at: "05:00", maintenance: reheat.heating.burners}

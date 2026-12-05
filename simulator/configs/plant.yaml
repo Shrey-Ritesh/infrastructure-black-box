@@ -1,0 +1,67 @@
+# Plant configuration: equipment sizes and nominal operating values.
+# Scenarios (configs/scenarios/*.yaml) override any of these under `plant:`.
+
+plant_id: steel01
+dt_s: 0.5                 # physics step [simulated seconds]
+warmup: 1h                # simulated time run silently before publishing (lets the plant settle)
+start: "2026-01-01T00:30:00Z"   # 06:00 IST
+
+ambient:
+  climate: india_mild     # temperate | india_summer | india_monsoon | india_winter | india_mild
+
+production:
+  grades: [SAE1008, SAE1008, SAE1008, SAE1020, SAE1020, SAE1045]   # cycled heat by heat
+  hot_charge_ratio: 0.5   # share of cast slabs sent hot to the reheating furnace
+  products_mm: [3.0, 2.5, 4.0, 3.0, 6.0, 2.0]                       # strip thickness, cycled coil by coil
+  yard_stock_slabs: 240   # cold slabs in the yard at start
+
+ladles:
+  count: 6
+
+eaf:
+  charge_t: 104
+  hot_heel_t: 15
+
+lf: {}
+
+caster:
+  casting_speed_mpm: 0.93
+  slab_length_m: 10.0
+
+reheat:
+  pace_tph: 112
+  positions: 18
+  preheat_positions: 6
+  heating_positions: 6
+  fuel_max_nm3h: [2600, 2800, 1300]
+
+mill:
+  products_mm: [3.0, 2.5, 4.0, 3.0, 6.0, 2.0]
+
+utilities: {}
+
+# Operator-level commands the plant accepts on plant/<id>/commands (M10).
+commands:
+  setpoints:
+    caster.casting_speed_sp_mpm: [0.6, 1.4]
+    caster.mould_level_sp_mm: [-10, 10]
+    caster.tundish_weight_sp_t: [18, 34]
+    caster.spray_intensity: [0.6, 1.4]
+    "caster.spray_zone*.flow_trim": [0.5, 1.5]
+    reheat.pace_tph: [40, 160]
+    reheat.zone_sp_offset_c: [-60, 60]
+    "reheat.*.temp_sp_override": [0, 1320]
+    reheat.air_fuel_ratio_sp: [0.95, 1.30]
+    reheat.damper_sp_pa: [0, 30]
+    lf.target_superheat_c: [10, 50]
+    lf.argon_flow_sp_nlmin: [0, 800]
+    eaf.o2_rate_factor: [0.5, 1.3]
+    eaf.carbon_injection_factor: [0.0, 2.0]
+    eaf.tap_temp_aim_c: [1580, 1680]
+    mill.fdt_sp_c: [820, 940]
+    mill.coil_temp_sp_c: [500, 720]
+    mill.exit_speed_factor: [0.7, 1.2]
+    "utilities.cooling_tower.fan*": bool
+    "utilities.cw_pump?": bool
+  apply_delay_s: [2, 6]
+  maintenance_duration_s: 900

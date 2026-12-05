@@ -1,0 +1,8 @@
+scenario: normal_monsoon
+description: Normal production during the monsoon. High humidity raises cooling-water temperature; scrap is wetter.
+duration: 24h
+seed: 12
+plant:
+  ambient: {climate: india_monsoon}
+conditions:
+  - {at: "00:00", set: eaf.scrap_moisture, value: 0.8}

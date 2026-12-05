@@ -1,0 +1,13 @@
+scenario: equipment_wear_week
+description: |
+  One week with gradual equipment ageing and routine maintenance: recuperator fouling, a finishing-stand bearing
+  wearing, entry-nozzle build-up between nozzle changes, ladle refractory wear and hearth wear.
+duration: 7d
+seed: 31
+conditions:
+  - {at: "00:00", ramp: reheat.recuperator_fouling, to: 0.6, over: 6d}
+  - {at: "12:00", ramp: mill.f3.bearing_wear, to: 0.7, over: 6d}
+  - {at: "00:00", set: fleet.wear_factor, value: 1.2}
+  - {at: "06:00", ramp: eaf.hearth_wear.3, to: 0.6, over: 5d}
+  - {every: 12h, start: "00:00", ramp: caster.sen_clogging, to: 0.5, over: 11h, from: 0.0}
+  - {every: 12h, start: "11:30", maintenance: caster.sen}

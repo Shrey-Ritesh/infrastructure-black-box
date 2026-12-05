@@ -1,0 +1,13 @@
+scenario: utilities_constrained
+description: |
+  Hot afternoon with reduced cooling capacity: two cooling-tower fans taken out of service, one CW pump wearing,
+  ambient temperature 4 °C above normal.
+duration: 12h
+seed: 32
+plant:
+  ambient: {climate: india_summer}
+conditions:
+  - {at: "01:00", ramp: utilities.ambient_offset_c, to: 4.0, over: 3h}
+  - {at: "02:00", set: utilities.cooling_tower.fan2, value: false}
+  - {at: "05:00", set: utilities.cooling_tower.fan3, value: false}
+  - {at: "03:00", ramp: utilities.cw_pump2.wear, to: 0.6, over: 6h}

@@ -1,0 +1,7 @@
+scenario: lf_porous_plug_wear
+description: Ladle porous-plug gas permeability falls over the shift; plug replaced at the end.
+duration: 12h
+seed: 36
+conditions:
+  - {at: "01:00", ramp: lf.porous_plug_condition, to: 0.3, over: 8h}
+  - {at: "11:00", maintenance: lf.porous_plug}

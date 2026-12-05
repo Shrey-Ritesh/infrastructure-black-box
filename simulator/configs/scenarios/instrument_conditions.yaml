@@ -1,0 +1,12 @@
+scenario: instrument_conditions
+description: |
+  Several instruments misbehave while the process itself runs normally: a tundish thermocouple drifts, the furnace
+  flue O2 analyser freezes, an EAF panel thermocouple drops samples, a mould-level sensor gets noisier.
+duration: 8h
+seed: 38
+conditions:
+  - {at: "01:00", set: caster.sensor.tundish_temp_c.drift_rate, value: 4.0}
+  - {at: "03:00", set: reheat.sensor.flue_o2_pct.stuck, value: 1}
+  - {at: "04:00", set: eaf.sensor.panel_4_water_out_c.dropout, value: 0.3}
+  - {at: "05:00", set: caster.sensor.mould_level_mm.noise_gain, value: 3.0}
+  - {at: "07:00", maintenance: caster.sensor.tundish_temp_c}

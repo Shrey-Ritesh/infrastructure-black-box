@@ -1,0 +1,6 @@
+scenario: cold_charge_day
+description: All slabs go to the yard and are charged cold (hot-charging route unavailable).
+duration: 24h
+seed: 23
+plant:
+  production: {hot_charge_ratio: 0.0}

@@ -1,0 +1,7 @@
+scenario: reheat_air_meter_error
+description: Soak-zone combustion-air flow meter reads progressively high, so less air is actually delivered.
+duration: 8h
+seed: 37
+conditions:
+  - {at: "02:00", ramp: reheat.soak.air_meter_error_pct, to: -9.0, over: 2h}
+  - {at: "07:00", maintenance: reheat.soak.air_meter}

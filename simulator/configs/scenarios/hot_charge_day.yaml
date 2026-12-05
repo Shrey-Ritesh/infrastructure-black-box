@@ -1,0 +1,6 @@
+scenario: hot_charge_day
+description: Most slabs are charged hot straight from the caster.
+duration: 24h
+seed: 24
+plant:
+  production: {hot_charge_ratio: 0.9}

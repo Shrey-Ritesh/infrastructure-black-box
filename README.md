@@ -12,6 +12,14 @@ investigations.
 > stream the ESP32 firmware will send, so the full pipeline, dashboard, investigator and evaluation
 > work now. When the bench is built, switch the source from `simulate` to `record`. Nothing else changes.
 
+## Steel plant simulator
+
+[`simulator/`](simulator/README.md) holds `steelsim`, a separate process simulator for a mini steel plant
+(EAF → ladle furnace → caster → reheating furnace → hot strip mill, plus utilities). It streams ~290 signals
+of realistic telemetry over MQTT or JSONL for the server to consume. It only simulates; detection and fix
+proposals are Phase 2. See [simulator/docs/ADAPTER_SPEC.md](simulator/docs/ADAPTER_SPEC.md) for how this
+pipeline will ingest it.
+
 ## Quick start
 
 ```bash
