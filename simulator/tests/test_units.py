@@ -162,3 +162,15 @@ def test_eaf_scrap_mix_changes_energy():
 def test_wet_bulb():
     assert wet_bulb(20.0, 50.0) == pytest.approx(13.7, abs=0.3)
     assert wet_bulb(35.0, 40.0) < 35.0
+
+
+def test_eaf_panel_water_shows_in_flows_and_offgas():
+    h = Harness(seed=8)
+    e = h.add(ElectricArcFurnace(h.ctx, {}, get_ladle=lambda: Ladle("L")))
+    e.warm_start()
+    h.run(1800)
+    h2_before = np.mean(h.series("offgas_h2_pct")[-600:])
+    e.set_param("panel7.leak_fraction", 0.08)
+    h.run(1800)
+    assert np.mean(h.series("offgas_h2_pct")[-600:]) > 3 * h2_before
+    assert np.mean(h.series("panel_7_flow_out_m3h")[-200:]) < 0.95 * np.mean(h.series("panel_7_flow_in_m3h")[-200:])

@@ -108,7 +108,7 @@ class Utilities(Unit):
             if i in pumps:
                 q_i = PUMP_NOM_M3H * (1.0 - 0.25 * wear) * (2.0 / max(len(pumps), 1)) ** 0.15
                 flow += q_i
-                tr[f"cw_pump_{i}_pressure_bar"] = 5.6 - 1.4 * (q_i / PUMP_NOM_M3H) ** 2 - 0.8 * wear
+                tr[f"cw_pump_{i}_pressure_bar"] = (5.6 - 1.4 * (q_i / PUMP_NOM_M3H) ** 2) * (1.0 - 0.3 * wear)   # worn impeller: less head
                 tr[f"cw_pump_{i}_current_a"] = 95.0 + 85.0 * (q_i / PUMP_NOM_M3H) * (1.0 + 0.3 * wear)
             else:
                 tr[f"cw_pump_{i}_pressure_bar"] = 0.4

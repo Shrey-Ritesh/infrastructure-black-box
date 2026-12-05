@@ -27,7 +27,8 @@ steelsim run -s quick_check -o stdout | head         # 30 simulated minutes to t
 steelsim run -s normal_day -d 12h -o jsonl://runs/day.jsonl --scenario-log runs/day.scenario.jsonl
 steelsim validate runs/day.jsonl --plots runs/plots  # plausibility checks + PNG plots
 steelsim signals                                     # every published signal (287)
-pytest                                               # 28 tests, ~1 min
+pytest                                               # 29 tests, ~1 min
+python tools/scenario_matrix.py --workers 2          # all 18 scenarios at full length + effect checks (~25 min)
 ```
 
 Live, with an MQTT broker (Docker):
@@ -53,6 +54,7 @@ possible (~400× real time on a laptop for the whole plant).
 | [docs/SIGNALS.md](docs/SIGNALS.md) | Generated catalogue of all 287 signals (unit, rate, setpoint) |
 | [docs/PHYSICS.md](docs/PHYSICS.md) | The models behind the numbers and the typical operating values used for validation |
 | [docs/ADAPTER_SPEC.md](docs/ADAPTER_SPEC.md) | Phase 2 hand-off: how `src/ibb` should ingest steelsim data |
+| [docs/SCENARIO_RESULTS.md](docs/SCENARIO_RESULTS.md) | Every scenario run end to end, with checks that each condition shows up in the telemetry (`python tools/scenario_matrix.py`) |
 
 ## How it fits this repository
 
@@ -117,5 +119,6 @@ simulator/
     scenarios/engine.py          scenario loader and runner (+ separate scenario log)
     io/                          publishers (stdout, JSONL, MQTT), command processor
     runner.py, cli.py, validate.py, dataset.py, testing.py
+  tools/scenario_matrix.py       end-to-end run of every scenario with effect checks
   tests/
 ```

@@ -293,7 +293,7 @@ class ElectricArcFurnace(Unit):
         co = co_gen - burned
         co2 = burned + (0.05 if ph == "melting" else 0.0)
         o2_left = max(o2_avail - burned / 2.0, 0.0)
-        steam_leak = float(leak.sum()) * 90.0 / 3600.0 * 1.24 * 0.3   # m³/h water -> Nm³/s H2 (partial water-gas)
+        steam_leak = float(leak.sum()) * 90.0 / 3600.0 * 1000.0 * 1.24 * 0.10 * (0.3 + 0.7 * liquid)   # kg/s water -> Nm³/s H2 (part reacts)
         h2 = 0.004 * self.moisture * (1.0 if powered else 0.2) + steam_leak + 0.0005
         n2 = 0.79 * air_in
         total = co + co2 + o2_left + h2 + n2
