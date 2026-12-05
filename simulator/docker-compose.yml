@@ -1,0 +1,19 @@
+# Local broker + simulator.  `docker compose up` then subscribe with:
+#   mosquitto_sub -h localhost -t 'plant/#' -v
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports: ["1883:1883"]
+    volumes:
+      - ./docker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+
+  steelsim:
+    build: .
+    depends_on: [mosquitto]
+    restart: on-failure
+    # change the scenario / speed here
+    command: ["run", "--scenario", "normal_day", "--speed", "60",
+              "--out", "mqtt://mosquitto:1883", "--mqtt-commands", "mqtt://mosquitto:1883",
+              "--scenario-log", "/runs/scenario.jsonl"]
+    volumes:
+      - ./runs:/runs

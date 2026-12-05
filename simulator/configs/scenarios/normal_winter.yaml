@@ -1,0 +1,6 @@
+scenario: normal_winter
+description: Normal production on a cool, dry winter day with a large day/night temperature swing.
+duration: 24h
+seed: 13
+plant:
+  ambient: {climate: india_winter}

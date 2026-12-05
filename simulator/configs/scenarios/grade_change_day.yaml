@@ -1,0 +1,13 @@
+scenario: grade_change_day
+description: Production campaign switching between low-carbon, medium-carbon and high-carbon grades every 6 hours.
+duration: 24h
+seed: 22
+conditions:
+  - every: 6h
+    start: "00:00"
+    set: plant.grades
+    value:
+      - [SAE1008]
+      - [SAE1020]
+      - [SAE1045]
+      - [SAE1008, SAE1020]

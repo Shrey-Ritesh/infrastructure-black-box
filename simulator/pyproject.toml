@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "steelsim"
+version = "0.1.0"
+description = "Process simulator for a mini steel plant that streams realistic telemetry (simulation only, no detection)"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "simpy>=4.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+mqtt = ["paho-mqtt>=2.0"]
+parquet = ["pandas>=2.0", "pyarrow>=14"]
+dev = ["pytest>=8.0", "matplotlib>=3.7"]
+
+[project.scripts]
+steelsim = "steelsim.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

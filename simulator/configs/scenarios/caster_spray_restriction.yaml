@@ -1,0 +1,7 @@
+scenario: caster_spray_restriction
+description: Spray nozzles in secondary-cooling zone 3 progressively restrict; header cleaned later in the run.
+duration: 8h
+seed: 33
+conditions:
+  - {at: "01:30", ramp: caster.spray_zone3.nozzle_capacity, to: 0.45, over: 3h}
+  - {at: "06:30", maintenance: caster.spray_zone3}

@@ -1,0 +1,5 @@
+# Timed commands for `steelsim run --commands-file examples/commands.jsonl` ("at" = time from start)
+{"at": "00:20", "cmd_id": "demo-1", "target": "caster.casting_speed_sp_mpm", "value": 0.85}
+{"at": "00:40", "cmd_id": "demo-2", "action": "maintenance", "target": "caster.spray_zone3", "duration_s": 600}
+{"at": "01:00", "cmd_id": "demo-3", "target": "utilities.cw_pump3", "value": true}
+{"at": "01:10", "cmd_id": "demo-4", "target": "caster.casting_speed_sp_mpm", "value": 2.5}

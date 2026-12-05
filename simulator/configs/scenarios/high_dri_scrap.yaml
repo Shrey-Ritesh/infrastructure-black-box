@@ -1,0 +1,6 @@
+scenario: high_dri_scrap
+description: Charge mix with a high share of DRI and pig iron (scrap shortage). Changes melting energy, carbon and yield.
+duration: 12h
+seed: 25
+conditions:
+  - {at: "00:00", set: eaf.scrap_mix, value: {heavy: 0.30, shredded: 0.20, pig_iron: 0.15, dri: 0.35}}

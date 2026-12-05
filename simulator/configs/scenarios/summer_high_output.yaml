@@ -1,0 +1,12 @@
+scenario: summer_high_output
+description: |
+  Hot summer day with production pushed up: faster casting, higher furnace pace, more hot charging.
+duration: 12h
+seed: 7
+plant:
+  ambient: {climate: india_summer}
+  production: {hot_charge_ratio: 0.65}
+conditions:
+  - {at: "00:00", set: caster.casting_speed_sp_mpm, value: 1.0}
+  - {at: "00:00", set: plant.target_tph, value: 122}
+  - {at: "02:00", set: eaf.scrap_mix, value: {heavy: 0.40, shredded: 0.45, pig_iron: 0.10, dri: 0.05}}

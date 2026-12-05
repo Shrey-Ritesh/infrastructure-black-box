@@ -1,0 +1,4 @@
+scenario: quick_check
+description: 30 minutes of normal operation. Used for smoke tests and demos.
+duration: 30m
+seed: 1
