@@ -7,6 +7,7 @@ quiet for close_after_quiet_s. Links between events are temporal facts, not caus
 
 from __future__ import annotations
 
+from ..investigation_tools.knowledge import ML_PREFIX
 from ..memory.db import Memory
 from ..schema import Event, Incident
 
@@ -27,6 +28,17 @@ class IncidentManager:
 
     def _types(self) -> set[str]:
         return {e.event_type for e in self.mem.events_by_ids(self.open.event_ids)} if self.open else set()
+
+    def ml_may_raise(self) -> bool:
+        """ML alerts open or extend their own incidents, never one the rules are already handling."""
+        return self.open is None or all(t.startswith(ML_PREFIX) for t in self._types())
+
+    def _evidence_after_ml(self) -> bool:
+        """Investigated on an ML alert alone, and now an alarm limit has been passed too."""
+        return (bool(self._types_investigated) and all(t.startswith(ML_PREFIX) for t in self._types_investigated)
+                and any(not t.startswith(ML_PREFIX) for t in self._types())
+                and not self.mem.commands(incident_id=self.open.incident_id)
+                and self.mem.incident(self.open.incident_id)["status"] in ("open", "awaiting_review"))
 
     def on_event(self, e: Event, is_new: bool, now: float) -> None:
         if not is_new:
@@ -57,7 +69,9 @@ class IncidentManager:
             last = max((e.end_time or now) for e in self.mem.events_by_ids(self.open.event_ids))
             if now - last >= self.quiet:
                 return self.close(last)
-        if self._types_investigated is None and now - self.opened_at >= self.investigate_after:
+        # an ML alert has already been watched for a while before it is raised
+        wait = 0.0 if self.open.trigger.startswith(ML_PREFIX) else self.investigate_after
+        if (self._types_investigated is None and now - self.opened_at >= wait) or self._evidence_after_ml():
             self._types_investigated = self._types()
             link_incident_events(self.mem, self.mem.events_by_ids(self.open.event_ids))
             return self.open, False

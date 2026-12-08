@@ -159,6 +159,13 @@ FAULT_KB: dict[str, dict] = {
 }
 
 CAUSES = tuple(FAULT_KB)
+ML_PREFIX = "ml_"       # event raised by the ML classifier: ml_<cause>
+
+
+def points_to(e: Event, cause: str) -> bool:
+    """Is this event the main sign of `cause`?"""
+    exp = FAULT_KB[cause]["expected"]
+    return e.event_type == ML_PREFIX + cause or exp.get(e.event_type) == max(exp.values())
 
 
 def causes_for(unit: str) -> list[str]:
@@ -168,9 +175,10 @@ def causes_for(unit: str) -> list[str]:
 def propose_fix(cause: str, unit: str, events: list[Event]) -> dict:
     """Fill in the fix for `cause` using the components its strongest evidence points at."""
     kb = FAULT_KB[cause]
-    strongest = max(kb["expected"].values())
-    comps = list(dict.fromkeys(e.component for e in sorted(events, key=lambda e: -e.score)
-                               if kb["expected"].get(e.event_type) == strongest))
+    signs = [e for e in sorted(events, key=lambda e: -e.score) if points_to(e, cause) and e.component]
+    # a passed alarm limit says where the fault is more reliably than the ML classifier does
+    signs = [e for e in signs if not e.event_type.startswith(ML_PREFIX)] or signs
+    comps = list(dict.fromkeys(e.component for e in signs))
     templated = any("{" in c["target"] for c in kb["fix"])
     if templated and not comps:
         return {"text": "", "commands": []}

@@ -19,7 +19,7 @@ rules:
     mould_water_low:          {feature: "mould_water_flow.*", direction: low, ratio: 0.88, persist: 3, clear: 5, severity: critical}
     superheat_low:            {feature: superheat, direction: low, abs: 9, persist: 5, clear: 10, severity: critical}                 # degC
     mould_level_noisy:        {feature: mould_level_std, direction: high, ratio: 1.22, persist: 8, clear: 8, severity: warning, supporting: true}
-    sensor_drift:             {feature: tundish_temp_mismatch, direction: high, abs: 8, persist: 5, clear: 10, severity: warning, component: tundish_temp_c}
+    sensor_drift:             {feature: tundish_temp_mismatch, direction: high, abs: 12, persist: 5, clear: 10, severity: warning, component: tundish_temp_c}
   reheat:
     burner_output_low:        {feature: "burner_output.*", direction: low, ratio: 0.93, persist: 5, clear: 5, severity: warning}
     zone_temp_low:            {feature: "zone_temp_deficit.*", direction: high, delta: 12, persist: 5, clear: 5, severity: warning}   # degC

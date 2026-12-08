@@ -36,7 +36,9 @@ In live use `ibb` asks the classifier when it investigates, about 20 plant minut
   rules on the wrong cause. Agreement is not proof.
 - **The rules were not written for fake readings**, which is why they score 0 there.
 - "Both" averages the two scores. It does worse than ML alone because the rules are very sure of themselves, even when wrong.
-- **ML does not open incidents.** Only the rules do, so the live system does not yet benefit from ML's lead on mild faults.
+- **ML can raise alerts too**, if it is confident three times in a row and the rules have no incident open on that unit.
+  With this model, rules and ML alerts together found all 89 clear and mild test faults with the right cause (rules alone: 68).
+  Known problem: ML raised a false alarm on 2 of the 10 normal scenarios (hot charging, and summer with high output).
 - The classifier never changes or approves a fix. If it disagrees, the report says to inspect first.
 
 Recreate with `ibb train`.

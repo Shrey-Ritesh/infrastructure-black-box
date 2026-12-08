@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 
+from ..investigation_tools.knowledge import ML_PREFIX
 from ..schema import Event
 
 SHORT_NAMES = {"eaf": "Arc furnace", "lf": "Ladle furnace", "caster": "Caster", "reheat": "Reheating furnace",
@@ -83,6 +84,10 @@ def signal_name(signal: str) -> tuple[str, str]:
     return nice(signal), ""
 
 
+def is_ml(e: Event) -> bool:
+    return e.event_type.startswith(ML_PREFIX)
+
+
 def is_sensor_gap(e: Event) -> bool:
     return e.event_type in ("sensor_frozen", "sensor_dropout")
 
@@ -95,6 +100,10 @@ def indicator_name(e: Event) -> tuple[str, str]:
 
 
 def describe(e: Event) -> str:
+    if is_ml(e):
+        cause = e.event_type.removeprefix(ML_PREFIX).replace("_", " ")
+        where = f" in {place(e.component)}" if e.component else ""
+        return f"The ML classifier recognised the pattern of {cause}{where} ({e.details['peak_value']:.0%} sure)."
     name, uom = indicator_name(e)
     if e.event_type == "sensor_frozen":
         return f"The reading “{name}” stopped changing."

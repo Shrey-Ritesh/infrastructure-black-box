@@ -6,6 +6,7 @@ Test groups:  standard   one clear fault
               unseen     lookalike gauges that never appear in training
               double     two faults on the same unit
               normal     no fault, including unusual but normal operation
+              day        a full fault-free day with randomly chosen grades, products, pace, charging and scrap
 """
 
 from __future__ import annotations
@@ -57,9 +58,23 @@ class MLSpec:
     def scenario(self) -> tuple[dict, dict]:
         rng = random.Random(f"ml-{self.experiment_id}-{self.seed}")
         climate, onset = rng.choice(CLIMATES), 60
-        conditions, unit, causes = [], None, []
+        conditions, unit, causes, plant = [], None, [], {}
         if self.group == "normal":
             conditions = list(NORMAL_VARIANTS[self.names[0]])
+        elif self.group == "day":
+            plant = {"production": {"hot_charge_ratio": rng.choice([0.0, 0.3, 0.5, 0.7, 0.9])}}
+            pri = rng.uniform(0.05, 0.15)
+            dri = rng.uniform(0.0, 0.35)
+            heavy = rng.uniform(0.4, 0.6) * (1 - pri - dri)
+            conditions = [{"at": "00:00", "set": "eaf.scrap_moisture", "value": rng.uniform(0.2, 0.9)},
+                          {"at": "00:00", "set": "eaf.scrap_mix",
+                           "value": {"heavy": heavy, "shredded": 1 - pri - dri - heavy, "pig_iron": pri, "dri": dri}}]
+            for h in (0, 8, 16):            # every shift runs a little differently
+                pace = rng.uniform(0.0, 1.0)
+                conditions += [{"at": f"{h:02d}:00", "set": "caster.casting_speed_sp_mpm", "value": 0.85 + 0.15 * pace},
+                               {"at": f"{h:02d}:00", "set": "plant.target_tph", "value": 100 + 22 * pace},
+                               {"at": f"{h:02d}:00", "set": "plant.grades", "value": rng.choices(["SAE1008", "SAE1020", "SAE1045"], k=rng.randint(1, 4))},
+                               {"at": f"{h:02d}:00", "set": "plant.products_mm", "value": rng.choices([2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0], k=4)}]
         elif self.group in ("lookalike", "unseen"):
             unit, sig, lo, hi = {**LOOKALIKES, **UNSEEN}[self.names[0]]
             sig = sig.replace("{face}", rng.choice(["fixed", "loose"]))
@@ -80,7 +95,7 @@ class MLSpec:
         truth = {"label": "+".join(causes) or "normal", "causes": causes, "unit": unit, "climate": climate, "fix": [],
                  "onset_ts": self.start + onset * 60 if causes else None}
         return {"scenario": self.experiment_id, "duration": f"{round(self.hours * 60)}m", "seed": self.seed,
-                "plant": {"ambient": {"climate": climate}}, "conditions": conditions}, truth
+                "plant": {"ambient": {"climate": climate}, **plant}, "conditions": conditions}, truth
 
 
 MILD = tuple(f for f in FAULTS if f not in ("burner_outage", "cooling_fan_outage", "low_steel_temperature", "sensor_fault"))
@@ -88,16 +103,16 @@ MILD = tuple(f for f in FAULTS if f not in ("burner_outage", "cooling_fan_outage
 
 def specs(split: str, size: float = 1.0) -> list[MLSpec]:
     plan = {"train": [("varied", [(f,) for f in FAULTS], 14), ("lookalike", [(n,) for n in LOOKALIKES], 9), ("double", DOUBLES, 6),
-                      ("normal", [(v,) for v in NORMAL_VARIANTS], 12)],
+                      ("normal", [(v,) for v in NORMAL_VARIANTS], 12), ("day", [("varied",)], 20)],
             "test": [("standard", [(f,) for f in FAULTS], 3), ("mild", [(f,) for f in MILD], 4), ("lookalike", [(n,) for n in LOOKALIKES], 4),
-                     ("unseen", [(n,) for n in UNSEEN], 6), ("double", DOUBLES, 4), ("normal", [(v,) for v in NORMAL_VARIANTS], 6)]}[split]
+                     ("unseen", [(n,) for n in UNSEEN], 6), ("double", DOUBLES, 4), ("normal", [(v,) for v in NORMAL_VARIANTS], 6), ("day", [("varied",)], 10)]}[split]
     out, seed = [], {"train": 500_000, "test": 900_000}[split]
     for group, cases, n in plan:
         for i in range(max(1, round(n * size))):
             for names in cases:
                 seed += 1
                 out.append(MLSpec(f"ml-{split}-{group}-{'+'.join(names)}-{i}", split, group, tuple(names), seed,
-                                  EPOCH + (seed % 1000) * 7 * 3600.0))
+                                  EPOCH + (seed % 1000) * 7 * 3600.0, 24.0 if group == "day" else 5.0))
     return out
 
 

@@ -22,8 +22,8 @@ from ibb.agent.report import render_markdown
 from ibb.config import load_config
 from ibb.dashboard.drawing import plant_svg, unit_svg
 from ibb.dashboard.wording import (CHART_TITLES, KEY_SIGNALS, SHORT_NAMES, WHAT_IT_DOES, cause_title, clock, day, describe, indicator_name,
-                                   is_sensor_gap, nice, number, signal_name)
-from ibb.investigation_tools.knowledge import FAULT_KB, causes_for
+                                   is_ml, is_sensor_gap, nice, number, signal_name)
+from ibb.investigation_tools.knowledge import FAULT_KB, causes_for, points_to
 from ibb.memory.db import Memory
 from ibb.pipeline import approve_fix, load_baseline
 from ibb.schema import UNIT_NAMES, UNITS, asset_id, unit_of
@@ -136,9 +136,8 @@ def progress(mem: Memory, inc: dict) -> dict:
     title = f"Abnormal readings on the {UNIT_NAMES[unit_of(inc['asset_id'])].lower()}"
     if inv:
         cause = inv["report"]["hypotheses"][0]["cause"]
-        exp = FAULT_KB[cause]["expected"]
-        lead = [e for e in events if exp.get(e.event_type) == max(exp.values())]
-        title = cause_title(cause, lead)
+        signs = [e for e in events if points_to(e, cause)]
+        title = cause_title(cause, [e for e in signs if not is_ml(e)] or signs)
         if inv["report"]["verdict"] != "diagnosed":
             title = f"Cause not certain, possibly {title[0].lower()}{title[1:]}"
     if recovered:
@@ -301,13 +300,14 @@ def story(incident_id: int) -> None:
             left, right = st.columns([2, 1], gap="large")
             with left:
                 st.markdown("### What happened")
-                lead = max(p["events"], key=lambda e: (not e.details["supporting"], not is_sensor_gap(e), e.score))
+                lead = max(p["events"], key=lambda e: (not is_ml(e), not e.details["supporting"], not is_sensor_gap(e), e.score))
                 worst = {}                                  # one line per finding, at its worst
                 for e in [lead, *sorted(p["events"], key=lambda e: -e.score)]:
                     worst.setdefault((e.event_type, e.component), describe(e))
                 first, *more = worst.values()
                 st.html(f'<p class="lead">{escape(first)}</p>' + "".join(f'<p style="margin:.3rem 0 0">{escape(x)}</p>' for x in more[:3]))
-                show(event_chart(mem, inc, lead), "lead")
+                if lead.feature:
+                    show(event_chart(mem, inc, lead), "lead")
             with right:
                 if not report:
                     st.markdown("### Why")
@@ -323,7 +323,7 @@ def story(incident_id: int) -> None:
                 if report["verdict"] != "diagnosed":
                     st.write("The evidence does not clearly point to one cause. Inspect before acting.")
                 ml = report.get("ml_prediction")
-                if ml and ml["cause"] == top["cause"]:
+                if ml and ml["cause"] == top["cause"] and not all(is_ml(e) for e in p["events"]):
                     st.write(f"The ML classifier agrees ({ml['probabilities'][top['cause']]:.0%}).")
                 for c in report["caveats"]:
                     st.write(c)
@@ -396,12 +396,12 @@ def incident_extras(mem: Memory, inc: dict, labels: dict[int, str]) -> None:
                 st.rerun()
     with st.expander("Technical details"):
         st.dataframe(pd.DataFrame([{"Start": clock(e.start_time), "End": clock(e.end_time) if e.end_time else "Active",
-                                    "Finding": describe(e), "Times past limit": number(e.score, 1)}
+                                    "Finding": describe(e), "Times past limit": "–" if is_ml(e) else number(e.score, 1)}
                                    for e in mem.events_by_ids(inc["event_ids"])]), width="stretch", hide_index=True)
         st.dataframe(pd.DataFrame([{"Cause considered": nice(h["cause"]), "Match score": f"{h['confidence']:.0%}"}
                                    for h in report["hypotheses"]]), width="stretch", hide_index=True)
         a, b, c = st.columns([2, 1, 1], vertical_alignment="bottom")
-        modes = {"full": "Rules and past incidents", "current_incident": "Rules only", "llm": "Claude"}
+        modes = {"full": "Rules and past incidents", "current_incident": "Rules only"}
         mode = a.selectbox("Investigate again using", list(modes), format_func=modes.get)
         if b.button("Investigate again", width="stretch"):
             with st.spinner("Investigating"):

@@ -1,64 +1,13 @@
-"""Investigation report schema, validation (anti-hallucination checks) and Markdown rendering."""
+"""Investigation report validation and Markdown rendering."""
 
 from __future__ import annotations
 
 import datetime as dt
 from typing import Any
 
-from ..investigation_tools.knowledge import CAUSES, causes_for
+from ..investigation_tools.knowledge import causes_for
 from ..memory.db import Memory
 from ..schema import UNIT_NAMES, unit_of
-
-REPORT_SCHEMA: dict = {
-    "type": "object",
-    "properties": {
-        "incident_id": {"type": "integer"},
-        "verdict": {"type": "string", "enum": ["diagnosed", "inconclusive"]},
-        "summary": {"type": "string", "description": "2-4 sentences. Factual statements must reference event IDs like [E12]."},
-        "timeline": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"event_id": {"type": "integer"}, "t_offset_min": {"type": "number"},
-                               "description": {"type": "string"}},
-                "required": ["event_id", "t_offset_min", "description"],
-                "additionalProperties": False,
-            },
-        },
-        "hypotheses": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "cause": {"type": "string", "enum": list(CAUSES)},
-                    "rank": {"type": "integer"},
-                    "confidence": {"type": "number", "description": "0-1"},
-                    "supporting_event_ids": {"type": "array", "items": {"type": "integer"}},
-                    "contradicting_event_ids": {"type": "array", "items": {"type": "integer"}},
-                    "reasoning": {"type": "string"},
-                },
-                "required": ["cause", "rank", "confidence", "supporting_event_ids", "contradicting_event_ids", "reasoning"],
-                "additionalProperties": False,
-            },
-        },
-        "similar_incidents": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"incident_id": {"type": "integer"}, "similarity": {"type": "number"},
-                               "confirmed_cause": {"type": "string"}},
-                "required": ["incident_id", "similarity", "confirmed_cause"],
-                "additionalProperties": False,
-            },
-        },
-        "recommended_inspections": {"type": "array", "items": {"type": "string"}},
-        "missing_evidence": {"type": "array", "items": {"type": "string"}},
-        "caveats": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["incident_id", "verdict", "summary", "timeline", "hypotheses", "similar_incidents",
-                 "recommended_inspections", "missing_evidence", "caveats"],
-    "additionalProperties": False,
-}
 
 
 def validate_report(report: dict, mem: Memory, incident_id: int, min_conf: float, min_margin: float,

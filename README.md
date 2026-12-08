@@ -81,22 +81,9 @@ once, faults that look alike, or faults missing from the knowledge base.
 
 ## ML classifier
 
-A Random Forest per plant unit, trained on 417 simulated runs, gives a second opinion on every incident. On 173 separate
+A Random Forest per plant unit, trained on 417 simulated runs, gives a second opinion on every incident and can raise alerts for mild faults. On 173 separate
 test runs with a fault it named the right cause in 156, against 104 for the rules. It is much better on mild faults and
 on faulty gauges that imitate a fault, but it got all 12 cases with gauge types it had never seen wrong. Full results
 and limits: [docs/ml_results.md](docs/ml_results.md).
-
-## Using Claude as the investigator
-
-The default investigator follows fixed rules and works offline. To use Claude instead:
-
-```bash
-uv pip install -e ".[llm]"
-export ANTHROPIC_API_KEY=...
-ibb investigate 16 --mode llm        # or agent.provider: anthropic in configs/settings.yaml
-```
-
-Claude can only call read-only tools, and every event it cites is checked against the database. Commands come from
-the knowledge base, never from text Claude writes. If Claude fails, the rule-based investigator takes over.
 
 See [docs/architecture.md](docs/architecture.md) for the design and [simulator/README.md](simulator/README.md) for the plant.

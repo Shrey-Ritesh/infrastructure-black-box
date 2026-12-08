@@ -14,6 +14,8 @@ from .agent.deterministic import MODES
 from .config import REPO_ROOT, load_config
 from .investigation_tools.knowledge import CAUSES
 from .memory.db import Memory
+from .ml.classifier import MODEL_FILE
+from .ml.monitor import load_models
 from .pipeline import PlantPipeline, approve_fix, build_baselines, load_baseline, register_run
 from .schema import UNITS, asset_id, unit_of
 
@@ -75,7 +77,8 @@ def cmd_live(args, cfg):
     mem = Memory(cfg.db_path)
     eid = f"live-{'mqtt' if args.mqtt else Path(args.scenario).stem}-{_stamp()}"
     register_run(mem, cfg.plant_id, eid, "mqtt" if args.mqtt else "simulator")
-    pipe = PlantPipeline(cfg, mem, eid, on_investigate=_investigator(cfg, mem, args.mode))
+    pipe = PlantPipeline(cfg, mem, eid, on_investigate=_investigator(cfg, mem, args.mode),
+                         ml_models=load_models(cfg.resolve(MODEL_FILE)))
     src = None
 
     def on_message(m):
@@ -108,7 +111,8 @@ def cmd_replay(args, cfg):
     mem = Memory(cfg.db_path)
     eid = f"replay-{Path(args.file).stem}-{_stamp()}"
     register_run(mem, cfg.plant_id, eid, "replay", "normal" if args.normal else None, split="baseline" if args.normal else "live")
-    pipe = PlantPipeline(cfg, mem, eid, detect=not args.normal, on_investigate=_investigator(cfg, mem, args.mode))
+    pipe = PlantPipeline(cfg, mem, eid, detect=not args.normal, on_investigate=_investigator(cfg, mem, args.mode),
+                         ml_models=load_models(cfg.resolve(MODEL_FILE)))
     for m in replay(Path(args.file)):
         pipe.push(m)
     print(f"run {eid}: {len(pipe.finish())} incident(s)")
@@ -180,7 +184,6 @@ def cmd_evaluate(args, cfg):
 
 def cmd_train(args, cfg):
     """Train the ML classifier and compare it with the rules."""
-    from .ml.classifier import MODEL_FILE
     from .ml.compare import compare, train_model
 
     folder, model = cfg.resolve("data/ml"), cfg.resolve(MODEL_FILE)
@@ -204,7 +207,7 @@ def cmd_dashboard(args, cfg):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    modes = [*MODES, "llm"]
+    modes = list(MODES)
     p = argparse.ArgumentParser(prog="ibb", description="Infrastructure Black Box for a steel plant")
     sub = p.add_subparsers(dest="cmd", required=True)
 

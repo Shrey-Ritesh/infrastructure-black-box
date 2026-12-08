@@ -91,7 +91,7 @@ def incident_report(incident_id: int, ctx=Depends(get_ctx)):
 
 
 class InvestigateBody(BaseModel):
-    mode: Literal["threshold", "anomaly_profile", "current_incident", "full", "llm"] | None = None
+    mode: Literal["threshold", "anomaly_profile", "current_incident", "full"] | None = None
 
 
 @app.post("/incidents/{incident_id}/investigate")

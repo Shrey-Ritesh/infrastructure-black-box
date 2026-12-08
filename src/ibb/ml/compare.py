@@ -146,7 +146,7 @@ def compare(cfg: Config, folder: Path, model_path: Path, out_dir: Path, workers:
         sel = [r for r in rows if r["group"] == g]
         res["groups"][g] = {"runs": len(sel), **{m: {k: sum(r[m][k] for r in sel) for k in ("detected", "correct", "all_found")}
                                                  for m in ("rules", "ml", "both")}}
-    normal, faulty = [r for r in rows if r["group"] == "normal"], [r for r in rows if r["group"] != "normal"]
+    normal, faulty = [r for r in rows if not r["truth"]], [r for r in rows if r["truth"]]
     res["normal_runs"] = len(normal)
     res["false_alarms"] = {m: sum(bool(r[m]["other_units"]) for r in normal) for m in ("rules", "ml", "both")}
     res["alarms_on_healthy_units"] = {m: sum(bool(r[m]["other_units"]) for r in faulty) for m in ("rules", "ml", "both")}
@@ -170,7 +170,7 @@ def markdown(res: dict) -> str:
     L.append(f"| **All faults** | {sum(x['runs'] for x in res['groups'].values())} | {tot['rules']} | {tot['ml']} | {tot['both']} |")
     d, f, o = res["groups"]["double"], res["false_alarms"], res["alarms_on_healthy_units"]
     L += [f"| Two faults: both named | {d['runs']} | {d['rules']['all_found']} | {d['ml']['all_found']} | {d['both']['all_found']} |",
-          f"| False alarms on normal runs (lower is better) | {res['normal_runs']} | {f['rules']} | {f['ml']} | {f['both']} |",
+          f"| Normal runs with a false alarm (lower is better) | {res['normal_runs']} | {f['rules']} | {f['ml']} | {f['both']} |",
           f"| Faulty runs with an extra alarm on a healthy unit (lower is better) | {sum(x['runs'] for x in res['groups'].values())} | {o['rules']} | {o['ml']} | {o['both']} |", "",
           f"When rules and ML name the same cause ({res['agree']['runs']} runs), it is right {res['agree']['rules_correct']} times. "
           f"When they differ ({res['disagree']['runs']} runs), the rules are right {res['disagree']['rules_correct']} times and ML {res['disagree']['ml_correct']} times.", ""]

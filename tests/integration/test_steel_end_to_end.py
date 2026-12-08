@@ -93,39 +93,14 @@ def test_api_hides_truth_and_refuses_fix_after_run_ended(cfg, world, live):
     assert c.get(f"/runs/{live.eid}/latest").json()["caster"]["signals"]
 
 
-class FakeClient:
-    """Scripted stand-in for anthropic.Anthropic(): timeline -> report citing a made-up event -> fixed report."""
+def test_report_citing_unknown_evidence_is_rejected(cfg, world, live):
+    from ibb.agent.report import validate_report
 
-    def __init__(self, iid, ids):
-        self.calls, self.iid, self.ids = 0, iid, ids
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
-
-    def _report(self, ids):
-        return {"incident_id": self.iid, "verdict": "diagnosed", "summary": f"[E{ids[0]}]", "timeline": [],
-                "hypotheses": [{"cause": "spray_nozzle_blockage", "rank": 1, "confidence": 0.8, "supporting_event_ids": ids,
-                                "contradicting_event_ids": [], "reasoning": "r"}],
-                "similar_incidents": [], "recommended_inspections": [], "missing_evidence": [], "caveats": []}
-
-    def create(self, **kw):
-        self.calls += 1
-        if self.calls == 1:
-            name, args = "get_incident_timeline", {"incident_id": self.iid}
-        else:
-            name, args = "submit_report", self._report([424242] if self.calls == 2 else self.ids[:1])
-        if self.calls == 3:
-            assert "424242" in kw["messages"][-1]["content"][0]["content"]
-        return SimpleNamespace(stop_reason="tool_use", usage=SimpleNamespace(input_tokens=1, output_tokens=1),
-                               content=[SimpleNamespace(type="tool_use", id=f"t{self.calls}", name=name, input=args)])
-
-
-def test_llm_report_is_validated_and_failure_falls_back(cfg, world, live):
     inc = live.incidents[0]
-    fake = FakeClient(inc.incident_id, inc.event_ids)
-    res = investigate(cfg, world, inc.incident_id, None, mode="llm", llm_client=fake, write_markdown=False)
-    assert fake.calls == 3 and res["mode"] == "llm"
-    assert res["report"]["proposed_fix"]["commands"][0]["target"] == "caster.spray_zone5"
-    res = investigate(cfg, world, inc.incident_id, None, mode="llm", llm_client=object(), write_markdown=False)
-    assert res["mode"] == "full" and "fell back" in " ".join(res["report"]["caveats"])
+    good = world.latest_investigation(inc.incident_id)["report"]
+    assert validate_report(good, world, inc.incident_id, 0.45, 0.12)[1] == []
+    good["hypotheses"][0]["supporting_event_ids"] = [424242]
+    assert "424242" in validate_report(good, world, inc.incident_id, 0.45, 0.12)[1][0]
 
 
 def test_dashboard_renders_every_view(world, live, monkeypatch):

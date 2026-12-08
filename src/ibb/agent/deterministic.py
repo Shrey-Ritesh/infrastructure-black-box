@@ -1,6 +1,6 @@
-"""Deterministic investigator: follows the investigation protocol with the bounded tools, no LLM.
+"""Deterministic investigator: follows the investigation protocol with the bounded tools.
 
-Always available, reproducible, and the fallback when the LLM is unavailable. `mode` selects the ablation level:
+Works offline and always gives the same answer. `mode` selects the ablation level:
 
   threshold        - the event furthest past its limit decides (alarm list only)
   anomaly_profile  - all events against the knowledge base, no time order, no history
@@ -10,7 +10,7 @@ Always available, reproducible, and the fallback when the LLM is unavailable. `m
 
 from __future__ import annotations
 
-from ..investigation_tools.knowledge import FAULT_KB, causes_for
+from ..investigation_tools.knowledge import FAULT_KB, ML_PREFIX, causes_for
 from ..investigation_tools.tools import InvestigationTools
 from ..schema import UNIT_NAMES
 
@@ -18,6 +18,9 @@ MODES = ("threshold", "anomaly_profile", "current_incident", "full")
 
 
 def _describe(ev: dict) -> str:
+    if ev["event_type"].startswith(ML_PREFIX):
+        return (f"ML classifier recognised {ev['event_type'].removeprefix(ML_PREFIX).replace('_', ' ')}"
+                + (f" ({ev['component']})" if ev["component"] else "") + f", probability {ev['peak_value']:.0%}")
     s = ev["event_type"].replace("_", " ") + (f" ({ev['component']})" if ev["component"] else "")
     if ev["event_type"] in ("sensor_frozen", "sensor_dropout"):
         return s

@@ -1,6 +1,6 @@
 """Bounded, read-only investigation tools.
 
-These are the ONLY ways the investigator (deterministic or LLM) can see data. They return
+These are the ONLY ways the investigator can see data. They return
 structured evidence with IDs, never raw high-frequency samples, and they never expose the
 experiment's ground-truth label. History visibility is controlled by ToolContext so that
 evaluation runs cannot peek at test incidents.
@@ -19,9 +19,10 @@ from ..detection.baseline import Baseline
 from ..memory.db import Memory
 from ..memory.similarity import build_signature, signature_similarity
 from ..schema import Event, unit_of
-from .knowledge import FAULT_KB, causes_for
+from .knowledge import FAULT_KB, ML_PREFIX, causes_for
 
 CONFIRMED_STATUSES = ("confirmed", "corrected")
+ML_WEIGHT = 3.5           # an ML alert counts for less than the main sign of a fault passing its limit (4.0)
 HISTORY_WEIGHT = 2.0      # max score contribution of the similar-case vote
 UNEXPLAINED_SCORE = 2.0   # weight of "none of the known causes", so weak evidence gives low confidence
 
@@ -178,6 +179,7 @@ class InvestigationTools:
         inc = self._incident(incident_id)
         evs = self._events(inc)
         present = {e.event_type for e in evs}
+        first = next((e.event_type for e in evs if not e.event_type.startswith(ML_PREFIX)), "")
         results = []
         for cause in causes_for(unit_of(inc["asset_id"])):
             kb = FAULT_KB[cause]
@@ -191,11 +193,14 @@ class InvestigationTools:
                 if t in present:
                     score -= wgt
                     checks.append(f"-{wgt} contradicting event present: {t}")
-            if use_temporal_order and evs[0].event_type in kb["leading"]:
+            if ML_PREFIX + cause in present:
+                score += ML_WEIGHT
+                checks.append(f"+{ML_WEIGHT} the ML classifier recognised this fault")
+            if use_temporal_order and first in kb["leading"]:
                 score += 1.5
-                checks.append(f"+1.5 first event ({evs[0].event_type}) is the expected first sign")
+                checks.append(f"+1.5 first event ({first}) is the expected first sign")
             results.append({"cause": cause, "rule_score": round(score, 2), "history_score": 0.0,
-                            "supporting_event_ids": [e.event_id for e in evs if e.event_type in kb["expected"]],
+                            "supporting_event_ids": [e.event_id for e in evs if e.event_type in kb["expected"] or e.event_type == ML_PREFIX + cause],
                             "contradicting_event_ids": [e.event_id for e in evs if e.event_type in against],
                             "checks": checks})
 
@@ -234,34 +239,3 @@ def _summarise(out: Any) -> str:
         keys = list(out)[:6]
         return "{" + ", ".join(f"{k}: {type(out[k]).__name__}{'[' + str(len(out[k])) + ']' if isinstance(out[k], (list, dict)) else ''}" for k in keys) + "}"
     return type(out).__name__
-
-
-def _schema(props: dict, required: list[str] | None = None) -> dict:
-    return {"type": "object", "properties": props, "required": required if required is not None else list(props),
-            "additionalProperties": False}
-
-
-INC = {"incident_id": {"type": "integer", "description": "Incident ID under investigation"}}
-
-TOOL_SCHEMAS = [
-    {"name": "get_incident_overview", "description": "Basic facts: plant unit, trigger, severity, event types and components involved, and whether it is still active.",
-     "input_schema": _schema(INC)},
-    {"name": "get_incident_timeline", "description": "Detected events in time order (IDs, component, observed vs normal value, how many times past the limit). Start here.",
-     "input_schema": _schema(INC)},
-    {"name": "get_signal_trend", "description": "One-minute trend of any raw signal or indicator on this unit, before and during the incident. An unknown name returns the list of available names.",
-     "input_schema": _schema({**INC, "name": {"type": "string"},
-                              "pre_min": {"type": "number", "description": "minutes before the incident (0-720)"},
-                              "max_points": {"type": "integer", "description": "5-120"}})},
-    {"name": "get_process_context", "description": "What the plant was doing around the start (heats, phases, slabs) and abnormal events on other units. Use it to rule out operating changes and upstream causes.",
-     "input_schema": _schema(INC)},
-    {"name": "trace_material", "description": "Follow one heat_id, ladle_id, slab_id or coil_id through every unit, e.g. to list product affected by the incident.",
-     "input_schema": _schema({**INC, "material_id": {"type": "string"}})},
-    {"name": "find_similar_incidents", "description": "Past human-confirmed incidents on this unit with a similar pattern, and their confirmed causes.",
-     "input_schema": _schema({**INC, "k": {"type": "integer", "description": "1-10"}})},
-    {"name": "get_maintenance_history", "description": "Earlier maintenance actions and technician notes for this unit.",
-     "input_schema": _schema({**INC, "limit": {"type": "integer"}})},
-    {"name": "get_fault_knowledge", "description": "Known causes for this unit: description, expected and first events, inspection steps and fix.",
-     "input_schema": _schema(INC)},
-    {"name": "evaluate_hypotheses", "description": "Score every possible cause on this unit against the recorded events (and optionally confirmed history). Treat as structured evidence, not a verdict.",
-     "input_schema": _schema({**INC, "use_temporal_order": {"type": "boolean"}, "use_history": {"type": "boolean"}})},
-]

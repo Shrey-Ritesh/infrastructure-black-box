@@ -24,4 +24,4 @@
 * **The answers stay hidden.** The pipeline never reads the scenario log, and tools and API never return labels.
 * **Nothing reaches the plant without approval.** An approved fix is stored as a command, sent once, and tracked
   until the plant reports it applied.
-* **The LLM is optional** and is never in the detection path.
+* **No paid service.** Rules and the ML classifier both run offline on one computer.

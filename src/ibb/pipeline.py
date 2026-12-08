@@ -1,7 +1,7 @@
 """End-to-end streaming pipeline: telemetry -> one-minute windows -> events -> incidents, per plant unit.
 
-The same Plant pipeline takes live simulator data, MQTT and saved files. The LLM is not in this path, and
-neither is the simulator's scenario log (the answers): only telemetry, process events and command acks.
+The same Plant pipeline takes live simulator data, MQTT and saved files. The simulator's scenario log
+(the answers) is never read: only telemetry, process events and command acks.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from .detection.events import EventDetector
 from .event_store.incidents import IncidentManager
 from .features.indicators import ACK, PROCESS_EVENT, TELEMETRY, Aggregator, parse_ts
 from .memory.db import Memory
+from .ml.monitor import MLMonitor
 from .schema import UNIT_NAMES, UNITS, FeatureWindow, Incident, asset_id, unit_of
 
 
@@ -45,7 +46,8 @@ def build_baselines(mem: Memory, plant_id: str, experiment_ids: list[str]) -> No
 
 class PlantPipeline:
     def __init__(self, cfg: Config, mem: Memory, experiment_id: str, plant_id: str | None = None, label: str | None = None,
-                 detect: bool = True, on_investigate: Callable[[Incident], None] | None = None):
+                 detect: bool = True, on_investigate: Callable[[Incident], None] | None = None,
+                 ml_models: dict | None = None):
         self.cfg, self.mem, self.experiment_id = cfg, mem, experiment_id
         self.plant_id = plant_id or cfg.plant_id
         self.label = label
@@ -53,6 +55,7 @@ class PlantPipeline:
         self.on_investigate = on_investigate
         self.agg = Aggregator(experiment_id, float(cfg.thresholds["window_s"]))
         self.units: dict[str, tuple[EventDetector, IncidentManager]] = {}
+        self.ml: dict[str, MLMonitor] = {}
         self._process_events: list[dict] = []
         self.first_ts: float | None = None
         self.last_ts: float | None = None
@@ -63,6 +66,8 @@ class PlantPipeline:
                 raise RuntimeError("no baseline yet: run `ibb demo` or `ibb baseline` first")
             self.units[a] = (EventDetector(cfg.thresholds, b, experiment_id, a),
                              IncidentManager(cfg.thresholds["incidents"], mem, experiment_id, a, label))
+            if ml_models:
+                self.ml[a] = MLMonitor(ml_models[u], cfg.thresholds["rules"][u], b, experiment_id, a)
 
     def push(self, msg: dict[str, Any]) -> bool:
         """Returns True when a minute was completed and written."""
@@ -83,6 +88,9 @@ class PlantPipeline:
         cid = str(msg.get("cmd_id") or "")
         if cid.startswith("ibb-") and cid[4:].isdigit():
             self.mem.set_command_status(int(cid[4:]), msg["status"], msg.get("detail", ""))
+            if msg["status"] == "applied":
+                for m in self.ml.values():
+                    m.after_repair()
             self.mem.commit()
 
     def add_process_events(self, rows: Iterable[dict]) -> None:
@@ -103,7 +111,11 @@ class PlantPipeline:
             for ev, is_new in det.process(w):
                 self.mem.save_event(ev)
                 incs.on_event(ev, is_new, w.end)
-            todo.append(incs.tick(w.end, det.active_events())[0])
+            ml = self.ml.get(w.asset_id)
+            for ev, is_new in ml.process(w, incs.ml_may_raise()) if ml else ():
+                self.mem.save_event(ev)
+                incs.on_event(ev, is_new, w.end)
+            todo.append(incs.tick(w.end, det.active_events() + (ml.active_events() if ml else []))[0])
         self.mem.commit()
         self._investigate(todo)
 
@@ -117,8 +129,8 @@ class PlantPipeline:
         if wins:
             self.on_windows(wins)
         todo = []
-        for det, incs in self.units.values():
-            for ev in det.close_all():
+        for a, (det, incs) in self.units.items():
+            for ev in det.close_all() + (self.ml[a].close_all() if a in self.ml else []):
                 self.mem.save_event(ev)
             todo.append(incs.close(self.last_ts or 0.0)[0])
         if self.first_ts is not None:

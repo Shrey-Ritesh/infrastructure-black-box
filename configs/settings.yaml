@@ -4,13 +4,6 @@ database:
 plant_id: steel01
 
 agent:
-  # deterministic: rule + history based investigator, no LLM, no network (always available)
-  # anthropic:     Claude tool-calling coordinator (needs ANTHROPIC_API_KEY or `ant auth login`)
-  provider: deterministic
-  anthropic:
-    model: claude-opus-5-5
-    effort: high
-    max_tool_turns: 12
   # Below these the verdict is 'inconclusive' instead of a confident diagnosis.
   min_confidence: 0.45
   min_margin: 0.12
