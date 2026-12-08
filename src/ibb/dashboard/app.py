@@ -322,6 +322,9 @@ def story(incident_id: int) -> None:
                              + ", ".join(str(s["incident_id"]) for s in same) + ", where this cause was confirmed.")
                 if report["verdict"] != "diagnosed":
                     st.write("The evidence does not clearly point to one cause. Inspect before acting.")
+                ml = report.get("ml_prediction")
+                if ml and ml["cause"] == top["cause"]:
+                    st.write(f"The ML classifier agrees ({ml['probabilities'][top['cause']]:.0%}).")
                 for c in report["caveats"]:
                     st.write(c)
                 st.markdown("### What to do")

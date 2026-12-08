@@ -9,7 +9,8 @@
 | 5. Incidents | `event_store/incidents.py` | Groups a unit's events into one incident |
 | 6. Memory | `memory/` | SQLite: windows, events, incidents, investigations, reviews, commands |
 | 7. Investigation | `investigation_tools/`, `agent/` | Ranks causes against the evidence and confirmed history, proposes a fix |
-| 8. People | `dashboard/`, `api/`, `cli.py` | Review the cause, approve the fix |
+| 8. Second opinion | `ml/` | Random Forest per unit; a disagreement adds an "inspect first" note |
+| 9. People | `dashboard/`, `api/`, `cli.py` | Review the cause, approve the fix |
 | Evaluation | `evaluation/` | Labelled runs with known faults. Detection and investigation never import it |
 
 ## Design decisions

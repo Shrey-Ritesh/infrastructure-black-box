@@ -10,6 +10,7 @@ from ..detection.baseline import Baseline
 from ..memory.db import Memory
 from ..investigation_tools.knowledge import propose_fix
 from ..investigation_tools.tools import InvestigationTools, ToolContext
+from ..ml.classifier import MODEL_FILE, predict_incident
 from ..schema import unit_of
 from .deterministic import MODES, investigate_deterministic
 from .report import render_markdown, validate_report
@@ -72,6 +73,15 @@ def investigate(cfg: Config, mem: Memory, incident_id: int, baseline: Baseline |
     inc = mem.incident(incident_id)
     top = min(report["hypotheses"], key=lambda h: h["rank"])
     report["proposed_fix"] = propose_fix(top["cause"], unit_of(inc["asset_id"]), mem.events_by_ids(inc["event_ids"]))
+
+    # Second opinion. It never changes the diagnosis or the fix, but a disagreement is a reason to inspect first.
+    try:
+        report["ml_prediction"] = ml = predict_incident(mem, inc, cfg.resolve(MODEL_FILE)) if mode != "threshold" else None
+        if ml and ml["cause"] != top["cause"]:
+            says = f"points to {ml['cause'].replace('_', ' ')} instead" if ml["cause"] else "does not recognise a known fault"
+            report["caveats"].append(f"The ML classifier {says}. Inspect before approving a fix.")
+    except Exception as e:  # noqa: BLE001 - e.g. a model saved by another scikit-learn version; the diagnosis still stands
+        report["caveats"].append(f"The ML classifier could not run ({type(e).__name__}). Retrain it with `ibb train`.")
 
     duration = time.time() - t0
     validation = {"warnings": warnings, **meta}

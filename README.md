@@ -39,11 +39,14 @@ ibb incidents                                           # list incidents
 ibb investigate 16                                      # print a report
 ibb approve 16                                          # approve a fix without the dashboard
 ibb review 16 --decision confirm --note "nozzles were scaled up"
+ibb train                                               # retrain the ML classifier (about 45 min the first time)
 ibb evaluate                                            # measure accuracy on held-out runs (slow)
 ibb replay day.jsonl                                    # analyse a saved steelsim file
 ibb live --mqtt localhost                               # listen to a steelsim running elsewhere
 pytest                                                  # ibb tests (simulator tests: cd simulator && pytest)
 ```
+
+All 18 scenarios with their commands: [scenario.md](scenario.md).
 
 ## Faults it can diagnose
 
@@ -75,6 +78,13 @@ Signs, inspections and fixes for each are in `src/ibb/investigation_tools/knowle
 run has one fault with its own clear sign. Even the simplest method (biggest alarm wins) scores 100% on seed 7, so this
 test does **not** show that incident history or the AI improves diagnosis. That needs harder cases: two faults at
 once, faults that look alike, or faults missing from the knowledge base.
+
+## ML classifier
+
+A Random Forest per plant unit, trained on 417 simulated runs, gives a second opinion on every incident. On 173 separate
+test runs with a fault it named the right cause in 156, against 104 for the rules. It is much better on mild faults and
+on faulty gauges that imitate a fault, but it got all 12 cases with gauge types it had never seen wrong. Full results
+and limits: [docs/ml_results.md](docs/ml_results.md).
 
 ## Using Claude as the investigator
 

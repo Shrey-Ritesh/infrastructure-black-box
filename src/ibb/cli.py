@@ -178,6 +178,19 @@ def cmd_evaluate(args, cfg):
     print(f"outputs: {out}")
 
 
+def cmd_train(args, cfg):
+    """Train the ML classifier and compare it with the rules."""
+    from .ml.classifier import MODEL_FILE
+    from .ml.compare import compare, train_model
+
+    folder, model = cfg.resolve("data/ml"), cfg.resolve(MODEL_FILE)
+    if not args.compare_only:
+        train_model(cfg, folder, model, args.workers, 1.0)
+    out = cfg.resolve(cfg.settings["reports"]["evaluation_dir"]) / f"ml-{_stamp()}"
+    compare(cfg, folder, model, out, args.workers, 1.0)
+    print((out / "ml_comparison.md").read_text())
+
+
 def cmd_api(args, cfg):
     import uvicorn
 
@@ -239,6 +252,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--n-test", type=int, default=3)
     s.add_argument("--n-normal", type=int, default=2)
     s.add_argument("--seed", type=int, default=7)
+    s.add_argument("--workers", type=int, default=6)
+
+    s = add("train", cmd_train, "train the ML classifier and compare it with the rules (about 45 minutes the first time)")
+    s.add_argument("--compare-only", action="store_true", help="keep the current model")
     s.add_argument("--workers", type=int, default=6)
 
     s = add("api", cmd_api, "start the FastAPI backend")

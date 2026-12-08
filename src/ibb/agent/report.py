@@ -153,6 +153,9 @@ def render_markdown(report: dict, inc: dict, inv_meta: dict[str, Any]) -> str:
             L.append(f"- Incident #{s['incident_id']} (similarity {s['similarity']:.2f}): {s['confirmed_cause']}")
     L += ["", "## Recommended inspections", ""]
     L += [f"- {x}" for x in report.get("recommended_inspections", [])] or ["- none"]
+    if ml := report.get("ml_prediction"):
+        L += ["", "## ML classifier (second opinion)", ""]
+        L += [f"- {c.replace('_', ' ')}: {p:.0%}" for c, p in list(ml["probabilities"].items())[:3]]
     if report.get("proposed_fix", {}).get("commands"):
         L += ["", "## Proposed fix (needs human approval)", "", f"- {report['proposed_fix']['text']}"]
     if report.get("missing_evidence"):
