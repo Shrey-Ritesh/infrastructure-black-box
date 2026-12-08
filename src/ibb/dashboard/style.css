@@ -1,0 +1,104 @@
+/* Dashboard look. Orange (--act) means one thing: this needs a person. Blue = work in progress, green = normal. */
+:root {
+  --panel: #ffffff; --ink: #1c1d1f; --muted: #5a5c60; --line: #d9d9d5;
+  --act: #b8480f; --work: #24506f; --ok: #2f6b3c; --off: #5a5c60;
+  --edge: clamp(20px, 4vw, 72px);
+}
+
+/* Streamlit's own furniture */
+[data-testid="stHeader"], [data-testid="stHeaderActionElements"] {display: none;}
+.block-container {max-width: none; padding: 0 0 32px;}
+[class*="st-key-pad"], .st-key-topbar {box-sizing: border-box; padding-left: var(--edge); padding-right: var(--edge);}
+h1, h2, h3 {font-weight: 500 !important; letter-spacing: -.02em !important; padding: 0 !important;}
+h2 {font-size: 2.5rem !important; line-height: 1.1 !important;}
+h3 {font-size: 1.5rem !important; line-height: 1.3 !important; margin-bottom: 4px !important;}
+.muted {color: var(--muted);}
+button p {font-weight: 500;}
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-secondary"] {min-height: 44px; padding: 0 24px; transition: background .15s, border-color .15s;}
+[data-testid="stBaseButton-primary"]:hover {background: #983a0a; border-color: #983a0a;}
+[data-testid="stBaseButton-primary"]:active, [data-testid="stBaseButton-secondary"]:active {transform: translateY(1px);}
+
+/* Top bar */
+.st-key-topbar {border-bottom: 1px solid var(--line); padding-top: 12px; padding-bottom: 12px;}
+.st-key-topbar [data-testid="stMarkdownContainer"] {margin: 0;}
+.st-key-topbar h1 {font-size: 1.375rem !important; line-height: 2.75rem !important;}
+.st-key-topbar button {background: transparent !important; border: none !important; border-radius: 0 !important; min-height: 44px; padding: 0 16px;}
+.st-key-topbar button p {font-size: 1rem; color: var(--muted);}
+.st-key-topbar button:hover p {color: var(--ink);}
+.st-key-topbar button[kind$="Active"], .st-key-topbar button[aria-checked="true"] {box-shadow: inset 0 -2px var(--ink);}
+.st-key-topbar button[kind$="Active"] p, .st-key-topbar button[aria-checked="true"] p {color: var(--ink);}
+
+/* Headline and today's numbers */
+.st-key-pad-head {padding-top: 24px; padding-bottom: 8px;}
+.big {font-size: clamp(2rem, 3.6vw, 3.5rem); font-weight: 500; letter-spacing: -.035em; line-height: 1.05; text-wrap: balance;}
+.sub {font-size: 1.125rem; line-height: 1.5; margin-top: 8px;}
+.kpis {display: flex; justify-content: flex-end; gap: clamp(20px, 2.6vw, 48px);}
+.kpis b {display: block; font-size: 2.125rem; font-weight: 500; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap;}
+.kpis span {white-space: nowrap;}
+[class*="st-key-also"] {border-top: 1px solid var(--line); padding-top: 12px;}
+
+/* The plant: six photographs, with live readings under each */
+.wall, .units {display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); column-gap: 4px;}
+.wall div {height: clamp(200px, 36vh, 460px); overflow: hidden; border-bottom: 4px solid transparent;}
+.wall img {display: block; width: 100%; height: 100%; object-fit: cover; transition: filter .6s, opacity .6s;}
+.wall.alert img {filter: grayscale(1); opacity: .5;}
+.wall.alert .hit img {filter: none; opacity: 1;}
+.wall .bad {border-color: var(--act);}
+.wall .wait {border-color: var(--work);}
+.u {padding: 12px 16px 0 0;}
+.u:last-child {padding-right: 0;}
+.u .name {font-size: 1.25rem; font-weight: 500; letter-spacing: -.01em; line-height: 1.3;}
+.u .state {font-weight: 500; margin: 4px 0 8px;}
+.u .state i {display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: currentColor; vertical-align: 1px;}
+.u .row {display: flex; justify-content: space-between; flex-wrap: wrap; column-gap: 8px; line-height: 1.65; border-top: 1px solid var(--line); padding: 3px 0;}
+.u .row span:last-child {font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap;}
+.ok {color: var(--ok);} .wait {color: var(--work);} .bad {color: var(--act);} .off {color: var(--off);}
+
+.st-key-pad-trends {padding-top: 40px;}
+.st-key-trend_unit [data-testid="stButtonGroup"] > div {flex-wrap: wrap;}
+.st-key-trend_unit button {min-height: 40px; background: transparent; border-color: var(--line);}
+.st-key-trend_unit button:hover {border-color: var(--ink);}
+.st-key-trend_unit button:hover p {color: var(--ink);}
+.st-key-trend_unit button[kind$="Active"], .st-key-trend_unit button[aria-checked="true"] {background: var(--ink) !important; border-color: var(--ink) !important;}
+.st-key-trend_unit button[kind$="Active"] p, .st-key-trend_unit button[aria-checked="true"] p {color: white !important;}
+.log {width: 100%; border-collapse: collapse;}
+.log td {padding: 10px 0; border: none; border-bottom: 1px solid var(--line); vertical-align: top;}
+.log td:first-child {width: 4rem; color: var(--muted); font-variant-numeric: tabular-nums;}
+
+/* One incident */
+.case {display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 48px; padding: 24px var(--edge) 0;}
+.case .text {display: flex; flex-direction: column; justify-content: space-between; gap: 24px;}
+.case img {display: block; width: 100%; height: 250px; object-fit: cover;}
+.steps {display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;}
+.step {border-top: 3px solid var(--line); padding-top: 8px; color: var(--muted);}
+.step.done {border-color: var(--ink); color: var(--ink);}
+.step.now {border-color: var(--act); color: var(--act);}
+.step.next {border-color: var(--work); color: var(--work);}
+.step b {display: block; font-size: 1.125rem; font-weight: 500;}
+.st-key-pad-story {padding-top: 32px;}
+.lead {font-size: 1.25rem; line-height: 1.5; margin: 0;}
+.st-key-fix {background: var(--panel); padding: 24px;}
+.st-key-pad-more {padding-top: 24px;}
+
+/* History */
+.st-key-pad-history {padding-top: 32px;}
+[class*="st-key-row-"] {border-top: 1px solid var(--line); padding: 8px 0;}
+[class*="st-key-row-"] button {min-height: 32px; padding: 0; text-align: left; justify-content: flex-start;}
+[class*="st-key-row-"] button p {font-size: 1.0625rem; text-align: left;}
+[class*="st-key-row-"] button:hover p {text-decoration: underline; text-underline-offset: 4px;}
+
+.foot {border-top: 1px solid var(--line); margin: 32px var(--edge) 0; padding-top: 16px; color: var(--muted); font-size: .875rem; line-height: 1.7;}
+.foot summary {cursor: pointer; width: fit-content;}
+.foot summary:hover {color: var(--ink);}
+.foot a {color: var(--ink);}
+
+@media (max-width: 1000px) {
+  .wall {grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 4px;}
+  .wall div {height: 130px;}
+  .units {grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; row-gap: 8px;}
+  .kpis {justify-content: flex-start; flex-wrap: wrap;}
+  .case {grid-template-columns: minmax(0, 1fr); gap: 24px;}
+  .case img {height: 180px;}
+}
+@media (max-width: 600px) {.steps {grid-template-columns: repeat(2, 1fr); row-gap: 16px;}}
+@media (prefers-reduced-motion: reduce) {.wall img {transition: none;}}

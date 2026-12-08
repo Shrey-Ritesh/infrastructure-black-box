@@ -55,7 +55,7 @@ ibb live --scenario reheat_air_meter_error --speed 120
 
 # Blocked argon plug
 ibb live --scenario lf_porous_plug_wear --speed 180
-
+  
 # Cooling water trouble
 ibb live --scenario utilities_constrained --speed 180
 
