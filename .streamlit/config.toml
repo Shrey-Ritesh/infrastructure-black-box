@@ -1,12 +1,17 @@
 [theme]
 base = "light"
-primaryColor = "#d9540f"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f1f3f5"
-textColor = "#1d262d"
-borderColor = "#cfd6dc"
-font = "'Avenir Next', 'Segoe UI', Arial, sans-serif"
-baseRadius = "2px"
+primaryColor = "#b8480f"
+backgroundColor = "#f6f6f4"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#1c1d1f"
+borderColor = "#d9d9d5"
+font = "SUSE, 'Segoe UI', Arial, sans-serif"
+baseRadius = "4px"
+
+[[theme.fontFaces]]
+family = "SUSE"
+url = "app/static/suse.woff2"
+weight = "400 700"
 
 [client]
 toolbarMode = "minimal"
@@ -16,3 +21,4 @@ gatherUsageStats = false
 
 [server]
 address = "localhost"      # only this computer can open the dashboard
+enableStaticServing = true # the font and photographs in src/ibb/dashboard/static

@@ -16,3 +16,8 @@ reports/evaluation/*
 !reports/evaluation/.gitkeep
 .pytest_cache/
 data/ml/
+
+# AI assistant skills (local only)
+.agents/
+.claude/
+skills-lock.json

@@ -55,7 +55,7 @@ ibb live --scenario reheat_air_meter_error --speed 120
 
 # Blocked argon plug
 ibb live --scenario lf_porous_plug_wear --speed 180
-
+  
 # Cooling water trouble
 ibb live --scenario utilities_constrained --speed 180
 
@@ -113,5 +113,9 @@ ibb approve 16             # approve its fix (only while the plant is running)
 
 ## Checked so far
 
-All 18 passed the simulator's own checks (`simulator/docs/SCENARIO_RESULTS.md`). Only **Blocked spray nozzles** has been
-run live through `ibb` from alert to repair. Try any other one once before presenting it.
+- All 18 passed the simulator's own checks (`simulator/docs/SCENARIO_RESULTS.md`).
+- `ibb` found the main fault in all 8 problem scenarios, and raised no alarm in the 10 normal ones. Other random seeds
+  can give a false alarm now and then.
+- **A week of wear** raises many alerts (about 25 in the week). Not a good one to present.
+- Run live from alert to approved repair: **Blocked spray nozzles** and **Blocked argon plug**. Try any other once before
+  presenting it.
