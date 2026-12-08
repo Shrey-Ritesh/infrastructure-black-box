@@ -138,7 +138,16 @@ def test_dashboard_renders_every_view(world, live, monkeypatch):
     monkeypatch.setenv("IBB_DB_PATH", world.path)
     at = AppTest.from_file(str(Path(ibb.__file__).parent / "dashboard" / "app.py"), default_timeout=60)
     at.run()
-    assert not at.exception and at.title[0].value == "Plant overview"
+    assert not at.exception and at.title[0].value == "Steel Plant"
     for view in ("Incidents", "History"):
-        at.sidebar.radio[0].set_value(view).run()
+        at.session_state["view"] = view
+        at.run()
         assert not at.exception, view
+
+
+def test_every_cause_has_plain_wording(cfg):
+    """No code names such as spray_capacity.z3 may reach the dashboard."""
+    from ibb.dashboard.wording import INDICATORS
+
+    used = {r["feature"].removesuffix(".*") for rules in cfg.thresholds["rules"].values() for r in rules.values()}
+    assert used == set(INDICATORS)
