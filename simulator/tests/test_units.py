@@ -92,6 +92,35 @@ def test_caster_level_shell_and_throughput():
     assert len(slabs) >= 9
 
 
+def test_superheat_is_continuous_through_grade_change():
+    h = Harness(seed=3)
+    heats = [Heat("H1", "SAE1008", 100.0, 1575.0, {})]
+    c = h.add(Caster(h.ctx, {}, next_ladle=lambda: Ladle("L1", heat=heats.pop()) if heats else None))
+    c.warm_start(Ladle("L0", heat=Heat("H0", "SAE1045", 10.0, 1538.0, {})))
+    assert c.liquidus == 1495.0
+    h.run(50 * 60)
+    assert c.grade_name == "SAE1008"
+    sh = np.array([x for x in h.series("superheat_c") if x is not None])
+    assert np.abs(np.diff(sh)).max() < 1.0      # no step when the new ladle opens (was -37 °C)
+    assert sh.min() > 0.0
+    assert c.liquidus == pytest.approx(1532.0, abs=4.0)
+
+
+def test_ladle_temperature_drop_while_pouring():
+    fleet = LadleFleet(1, np.random.default_rng(0))
+    lad = fleet.ladles[0]
+    lad.lining_temp_c, lad.location = 1110.0, "casting"
+    lad.heat = Heat("H1", "SAE1008", 103.0, 1585.0, {})
+    n = 55 * 12                                     # 55 min pour in 5 s steps
+    temps = []
+    for i in range(n):
+        lad.heat.mass_t = 103.0 * (1 - i / n)
+        fleet.step(5.0, i * 5.0, 25.0)
+        temps.append(lad.heat.temp_c)
+    assert 15 <= 1585.0 - temps[-1] <= 30           # the LF aim allows 22 °C for this
+    assert temps[-61] - temps[-1] < 4.0             # the last 5 min do not over-cool
+
+
 def test_spray_restriction_raises_valve_and_pressure():
     h = Harness(seed=4)
     c = h.add(Caster(h.ctx, {}))

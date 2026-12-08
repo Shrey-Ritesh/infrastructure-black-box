@@ -1,215 +1,127 @@
 """Turn feature windows into structured events using persistence-filtered state machines.
 
-Each rule is a small state machine:
-    idle --(exceed `persist` consecutive windows)--> active (event emitted, start = first exceeding window)
-    active --(normal for `clear` consecutive windows)--> idle (event closed, end = last exceeding window)
-Single noisy windows therefore never create events.
+    idle   --(past the limit for `persist` consecutive windows)--> active (start = first such window)
+    active --(normal for `clear` consecutive windows)--> idle (end = last window past the limit)
+
+A window where an indicator does not apply (e.g. argon is off between ladles) neither counts nor clears.
 """
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable
 
-import numpy as np
-
-from ..config import Config
-from ..schema import Event, FeatureWindow
+from ..schema import Event, FeatureWindow, unit_of
 from .baseline import Baseline
-from .isolation import IsolationDetector
 
-DETECTOR_VERSION = "rules-v1"
-
-
-def sensor_of(feature: str) -> str:
-    if feature.startswith("vib"):
-        return "vibration"
-    if feature.startswith("current"):
-        return "current"
-    if feature.startswith("temp"):
-        return "temperature"
-    if feature.startswith("rpm"):
-        return "rpm"
-    if feature.startswith("flow"):
-        return "flow"
-    return "multi"
-
-
-CHANNEL_OF_SENSOR = {"vibration": "vib_rms", "current": "current_a", "temperature": "temp_c", "rpm": "rpm", "flow": "flow_lpm"}
+DETECTOR_VERSION = "steel-rules-v1"
 
 
 @dataclass
-class _RuleState:
-    count: int = 0
+class _State:
     pending: list[FeatureWindow] = field(default_factory=list)
     clear_count: int = 0
     event: Event | None = None
 
 
-@dataclass
-class _Check:
-    """Result of evaluating one rule on one window."""
-
-    exceed: bool
-    value: float | None
-    baseline: float | None
-    deviation: float | None
+def check_rule(rule: dict, value: float, normal: float | None) -> tuple[float, float] | None:
+    """Returns (deviation, score); score >= 1 means at or past the limit. None = no normal value to compare with."""
+    high = rule["direction"] == "high"
+    if "abs" in rule:
+        lim, dev = float(rule["abs"]), value
+        return dev, (value / lim if high else 1.0 + (lim - value) / max(abs(lim), 1e-9))
+    if normal is None:
+        return None
+    if "delta" in rule:
+        dev = value - normal
+        return dev, (dev if high else -dev) / float(rule["delta"])
+    if abs(normal) < 1e-9:
+        return None
+    dev, lim = value / normal, float(rule["ratio"])
+    return dev, (dev - 1.0) / (lim - 1.0)
 
 
 class EventDetector:
-    def __init__(self, cfg: Config, baseline: Baseline, experiment_id: str, iforest: IsolationDetector | None = None):
-        self.cfg = cfg
+    def __init__(self, thresholds: dict, baseline: Baseline, experiment_id: str, asset: str):
+        self.rules: dict[str, dict] = thresholds["rules"][unit_of(asset)]
+        self.health = thresholds["signal_health"]
         self.baseline = baseline
-        self.experiment_id = experiment_id
-        self.rules: dict = cfg.thresholds["rules"]
-        self.dq = cfg.thresholds["data_quality"]
-        self.ifcfg = cfg.thresholds.get("isolation_forest", {})
-        self.iforest = iforest if self.ifcfg.get("enabled", False) else None
-        self.state: dict[str, _RuleState] = {}
-        trend_n = max((r.get("trend_windows", 12) for r in self.rules.values()), default=12)
-        self._temp_hist: deque[tuple[float, float]] = deque(maxlen=trend_n)
+        self.steady = set(baseline.steady)
+        self.experiment_id, self.asset = experiment_id, asset
+        self.state: dict[str, _State] = {}
 
-    # ------------------------------------------------------------------ rule evaluation
-    def _derived(self, w: FeatureWindow) -> dict[str, float]:
-        feats = dict(w.features)
-        if "temp_c_mean" in feats and "temp_c" not in w.quality.get("frozen", []):
-            self._temp_hist.append(((w.start + w.end) / 2, feats["temp_c_mean"]))
-        if len(self._temp_hist) == self._temp_hist.maxlen:
-            t = np.array([h[0] for h in self._temp_hist])
-            y = np.array([h[1] for h in self._temp_hist])
-            feats["temp_c_trend"] = float(np.polyfit(t - t[0], y, 1)[0] * 60.0)  # degC per minute
-        return feats
-
-    def _check(self, rule: dict, feats: dict[str, float], w: FeatureWindow) -> _Check:
-        f = rule["feature"]
-        v = feats.get(f)
-        chan = CHANNEL_OF_SENSOR.get(sensor_of(f))
-        unusable = chan in w.quality.get("dropout", []) or chan in w.quality.get("frozen", [])
-        if v is None or unusable:
-            return _Check(False, v, None, None)
-        sign = 1.0 if rule["direction"] == "high" else -1.0
-        base = self.baseline.mean(f)
-        if "z" in rule:
-            z = self.baseline.z(f, v)
-            if z is None:
-                return _Check(False, v, base, None)
-            return _Check(sign * z >= rule["z"], v, base, z)
-        if "delta" in rule:
-            if base is None:
-                return _Check(False, v, None, None)
-            d = v - base
-            return _Check(sign * d >= rule["delta"], v, base, d)
-        return _Check(sign * v >= rule["abs"], v, None, v)
-
-    # ------------------------------------------------------------------ state machine
-    def _step(self, name: str, w: FeatureWindow, chk: _Check, make_event: Callable[[list[FeatureWindow], _Check], Event],
-              persist: int, clear: int) -> list[tuple[Event, bool]]:
-        st = self.state.setdefault(name, _RuleState())
-        changes: list[tuple[Event, bool]] = []
-        if st.event is None:
-            if chk.exceed:
-                st.count += 1
-                st.pending.append(w)
-                if st.count >= persist:
-                    st.event = make_event(st.pending, chk)
-                    st.clear_count = 0
-                    changes.append((st.event, True))
-            else:
-                st.count, st.pending = 0, []
-        else:
-            ev = st.event
-            if chk.exceed:
-                st.clear_count = 0
-                ev.window_ids.append(w.window_id)
-                ev.details["last_exceed_end"] = w.end
-                if chk.deviation is not None and abs(chk.deviation) > abs(ev.score):
-                    ev.score = abs(chk.deviation)
-                    ev.details["peak_value"] = chk.value
-                changes.append((ev, False))
-            else:
-                st.clear_count += 1
-                if st.clear_count >= clear:
-                    ev.end_time = ev.details.get("last_exceed_end", w.start)
-                    changes.append((ev, False))
-                    self.state[name] = _RuleState()
-        return changes
-
-    def _new_event(self, event_type: str, sensor: str, feature: str, severity: str, detector: str,
-                   windows: list[FeatureWindow], chk: _Check, quality_flag: str = "valid", **details) -> Event:
-        return Event(
-            event_id=None,
-            asset_id=windows[0].asset_id,
-            experiment_id=self.experiment_id,
-            start_time=windows[0].start,
-            end_time=None,
-            event_type=event_type,
-            sensor_name=sensor,
-            feature=feature,
-            observed_value=float(chk.value) if chk.value is not None else float("nan"),
-            baseline_value=chk.baseline,
-            deviation=chk.deviation,
-            detector=detector,
-            score=abs(chk.deviation) if chk.deviation is not None else 1.0,
-            severity=severity,
-            quality_flag=quality_flag,
-            window_ids=[x.window_id for x in windows],
-            details={"last_exceed_end": windows[-1].end, "peak_value": chk.value, **details},
-        )
-
-    # ------------------------------------------------------------------ public API
     def process(self, w: FeatureWindow) -> list[tuple[Event, bool]]:
-        """Returns [(event, is_new)] for events created or updated by this window."""
-        feats = self._derived(w)
+        """Returns [(event, is_new)] for every event created or changed by this window."""
         changes: list[tuple[Event, bool]] = []
+        frozen = [s for s in w.quality["frozen"] if s in self.steady]
+        missing = {s: f for s, f in w.quality["missing"].items()
+                   if s in self.steady and f >= self.health["min_missing_fraction"]}
+        many = self.health["max_simultaneous"]
+        frozen = [] if len(frozen) > many else frozen
+        missing = {} if len(missing) > many else missing
+        suspect = {*frozen, *missing}
 
-        for name, rule in self.rules.items():
-            chk = self._check(rule, feats, w)
-            f = rule["feature"]
+        for etype, rule in self.rules.items():
+            pattern = rule["feature"]
+            if suspect & set(rule.get("signals", ())):
+                continue                                       # never draw process conclusions from a suspect instrument
+            names = [f for f in w.features if f.startswith(pattern[:-1])] if pattern.endswith(".*") else [pattern]
+            for f in names:
+                v = w.features.get(f)
+                normal = self.baseline.normal.get(f)
+                res = check_rule(rule, v, normal) if v is not None else None
+                if res is None:
+                    continue
+                comp = rule.get("component") or (f.split(".", 1)[1] if "." in f else "")
+                changes += self._step(etype, comp, f, w, v, normal, res[0], res[1], rule["persist"], rule["clear"],
+                                      rule["severity"], bool(rule.get("supporting")),
+                                      {k: rule[k] for k in ("direction", "ratio", "delta", "abs") if k in rule})
 
-            def mk(ws, c, name=name, rule=rule, f=f):
-                return self._new_event(name, sensor_of(f), f, rule.get("severity", "warning"), DETECTOR_VERSION, ws, c,
-                                       quality_flag="low_quality" if any(x.quality.get("low_quality") for x in ws) else "valid",
-                                       rule={k: v for k, v in rule.items() if k != "feature"})
-
-            changes += self._step(name, w, chk, mk, int(rule.get("persist", 3)), int(rule.get("clear", 4)))
-
-        # data-quality events (run on every window, including low-quality ones)
-        for ch in self.dq["frozen_channels"]:
-            chk = _Check(ch in w.quality.get("frozen", []), w.features.get(f"{ch}_mean"), None, None)
-            changes += self._step(f"sensor_frozen:{ch}", w, chk,
-                                  lambda ws, c, ch=ch: self._new_event("sensor_frozen", sensor_of(ch), f"{ch}_std", "warning",
-                                                                       DETECTOR_VERSION, ws, c, quality_flag="sensor_suspect",
-                                                                       channel=ch, explanation="channel shows zero variance"),
-                                  int(self.dq["frozen_persist"]), 2)
-        for ch in ("vib_rms", "current_a", "temp_c", "rpm"):
-            vf = w.quality.get("valid_fraction", {}).get(ch, 1.0)
-            chk = _Check(ch in w.quality.get("dropout", []), vf, 1.0, vf - 1.0)
-            changes += self._step(f"sensor_dropout:{ch}", w, chk,
-                                  lambda ws, c, ch=ch: self._new_event("sensor_dropout", sensor_of(ch), f"{ch}_valid_fraction",
-                                                                       "warning", DETECTOR_VERSION, ws, c,
-                                                                       quality_flag="sensor_suspect", channel=ch,
-                                                                       explanation="missing or out-of-range readings"),
-                                  int(self.dq["dropout_persist"]), 2)
-
-        if self.iforest is not None:
-            sc = self.iforest.score(feats)
-            chk = _Check(sc is not None and sc < self.ifcfg["score_threshold"], sc, self.ifcfg["score_threshold"], sc)
-            changes += self._step("multivariate_anomaly", w, chk,
-                                  lambda ws, c: self._new_event("multivariate_anomaly", "multi", "iforest_score", "info",
-                                                                "iforest-v1", ws, c),
-                                  int(self.ifcfg.get("persist", 4)), int(self.ifcfg.get("clear", 4)))
+        for etype, bad in (("sensor_frozen", dict.fromkeys(frozen, 1.0)), ("sensor_dropout", missing)):
+            active = {k.split("|")[1] for k, s in self.state.items() if k.startswith(etype + "|") and (s.event or s.pending)}
+            for sig in {*bad, *active}:
+                frac = bad.get(sig, 0.0)
+                changes += self._step(etype, sig, sig, w, frac, 0.0, frac, 1.0 + frac if sig in bad else 0.0,
+                                      self.health["persist"], self.health["clear"], "warning", False, {})
         return changes
 
-    def close_all(self, end_ts: float) -> list[Event]:
-        """End of run: close every active event."""
-        closed = []
-        for name, st in list(self.state.items()):
-            if st.event is not None:
-                st.event.end_time = st.event.details.get("last_exceed_end", end_ts)
-                closed.append(st.event)
-            self.state[name] = _RuleState()
-        return closed
+    def _step(self, etype: str, comp: str, feature: str, w: FeatureWindow, value: float, normal: float | None,
+              deviation: float, score: float, persist: int, clear: int, severity: str, supporting: bool,
+              rule: dict) -> list[tuple[Event, bool]]:
+        st = self.state.setdefault(f"{etype}|{comp}", _State())
+        ev = st.event
+        if score >= 1.0:
+            if ev is None:
+                st.pending.append(w)
+                if len(st.pending) < persist:
+                    return []
+                st.event = Event(None, self.asset, self.experiment_id, st.pending[0].start, None, etype, comp, feature,
+                                 value, normal, deviation, DETECTOR_VERSION, score, severity,
+                                 [x.window_id for x in st.pending if x.window_id is not None],
+                                 {"rule": rule, "supporting": supporting, "peak_value": value, "last_end": w.end})
+                return [(st.event, True)]
+            st.clear_count = 0
+            if w.window_id is not None:
+                ev.window_ids.append(w.window_id)
+            ev.details["last_end"] = w.end
+            if score > ev.score:
+                ev.score, ev.deviation, ev.details["peak_value"] = score, deviation, value
+            return [(ev, False)]
+        if ev is None:
+            st.pending = []
+            return []
+        st.clear_count += 1
+        if st.clear_count < clear:
+            return []
+        ev.end_time = ev.details["last_end"]
+        self.state[f"{etype}|{comp}"] = _State()
+        return [(ev, False)]
 
     def active_events(self) -> list[Event]:
-        return [st.event for st in self.state.values() if st.event is not None]
+        return [s.event for s in self.state.values() if s.event is not None]
+
+    def close_all(self) -> list[Event]:
+        out = self.active_events()
+        for ev in out:
+            ev.end_time = ev.details["last_end"]
+        self.state = {}
+        return out

@@ -28,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from steelsim.core.config import list_scenarios  # noqa: E402
 from steelsim.io.publishers import Publisher  # noqa: E402
-from steelsim.runner import run  # noqa: E402
+from steelsim.runner import build, run  # noqa: E402
+from steelsim.scenarios.engine import Scenario  # noqa: E402
 
 H = 3600.0
 
@@ -132,11 +133,12 @@ def specific_checks(name: str, c: Collector, ref: dict) -> list:
         v0, v1, v2 = m("caster", "spray_valve_pct_z3", 0.5, 1.5), m("caster", "spray_valve_pct_z3", 4.0, 6.3), m("caster", "spray_valve_pct_z3", 7.0, 8.0)
         p0, p1 = m("caster", "spray_pressure_bar_z3", 0.5, 1.5), m("caster", "spray_pressure_bar_z3", 4.0, 6.3)
         f0, f1 = m("caster", "spray_flow_lmin_z3", 0.5, 1.5), m("caster", "spray_flow_lmin_z3", 5.0, 6.3)
-        s0, s1 = m("caster", "strand_surface_temp_c_z3", 0.5, 1.5), m("caster", "strand_surface_temp_c_z3", 5.0, 6.3)
+        s1 = m("caster", "strand_surface_temp_c_z3", 5.0, 6.3)
         k += [check(c, v1 > v0 + 10, "zone-3 spray valve opens further as nozzles restrict", f"{v0:.0f}% → {v1:.0f}%"),
               check(c, p1 > p0 * 1.2, "zone-3 header pressure rises", f"{p0:.2f} → {p1:.2f} bar"),
               check(c, f1 < f0 * 0.97, "zone-3 flow falls once the valve saturates", f"{f0:.0f} → {f1:.0f} L/min"),
-              check(c, s1 > s0 + 5, "strand surface in zone 3 runs hotter", f"{s0:.0f} → {s1:.0f} °C"),
+              check(c, s1 > ref["z3_surface_c"] + 4, "strand surface in zone 3 runs hotter than in the same run without the restriction",
+                    f"{s1:.1f} vs {ref['z3_surface_c']:.1f} °C"),
               check(c, abs(v2 - v0) < 6, "valve back to normal after header cleaned", f"{v2:.0f}%")]
     elif name == "reheat_burner_outage":
         v0, v1, v2 = m("reheat", "fuel_valve_pct_heating", 0.5, 1.9), m("reheat", "fuel_valve_pct_heating", 2.5, 4.9), m("reheat", "fuel_valve_pct_heating", 6.5, 8.0)
@@ -182,10 +184,12 @@ def specific_checks(name: str, c: Collector, ref: dict) -> list:
             return GRADES[g]["liquidus"] if g else None
         diffs = {}
         for (t, v), (_, s) in zip(tser, sser):
-            liq = liquidus_at(t - 120.0)     # skip the mixing period right after a ladle change
-            if v is not None and s is not None and liq is not None and liquidus_at(t) == liq:
+            liq = liquidus_at(t)
+            # skip the tundish mixing period after a grade change (time constant ~15 min)
+            if v is not None and s is not None and liq is not None and all(liquidus_at(t - b * 60.0) == liq for b in (15, 30, 45)):
                 diffs.setdefault(int(t // H), []).append(v - s - liq)
-        d0, d6, d7 = np.mean(diffs.get(0, [np.nan])), np.mean(diffs.get(6, [np.nan])), np.mean(diffs.get(7, [np.nan]))
+        # a healthy thermocouple has ~0 offset, so no early baseline is needed (the first grade is not in the stream)
+        d6, d7 = np.mean(diffs.get(6, [np.nan])), np.mean(diffs.get(7, [np.nan]))
         o2 = [v for t, v in c.series[("reheat", "flue_o2_pct")] if t > 3.1 * H and v is not None]
         o2_before = [v for t, v in c.series[("reheat", "flue_o2_pct")] if t < 2.9 * H and v is not None]
         p4_before = c.window("eaf", "panel_4_water_out_c", 1.0, 3.9, include_null=True)
@@ -193,8 +197,8 @@ def specific_checks(name: str, c: Collector, ref: dict) -> list:
         miss_b = float(np.mean([v is None for v in p4_before])) if len(p4_before) else float("nan")
         miss_a = float(np.mean([v is None for v in p4_after])) if len(p4_after) else float("nan")
         l0, l1 = np.std(c.window("caster", "mould_level_mm", 2.0, 4.9)), np.std(c.window("caster", "mould_level_mm", 5.1, 8.0))
-        k += [check(c, d6 - d0 > 15, "tundish thermocouple drifts (vs. unchanged process)", f"offset +{d6 - d0:.1f} °C after 6 h"),
-              check(c, abs(d7 - d0) < 3, "drift gone after recalibration", f"{d7 - d0:+.1f} °C"),
+        k += [check(c, d6 > 15, "tundish thermocouple drifts (vs. unchanged process)", f"offset {d6:+.1f} °C in hour 6"),
+              check(c, abs(d7) < 3, "drift gone after recalibration", f"offset {d7:+.1f} °C"),
               check(c, len(set(o2)) == 1 and len(set(o2_before)) > 10, "flue O₂ analyser frozen at one value", f"{len(set(o2))} distinct values after 03:00"),
               check(c, miss_a > 0.2 and miss_b < 0.02, "panel-4 thermocouple drops samples", f"missing {miss_b:.0%} → {miss_a:.0%}"),
               check(c, l1 > l0 * 1.25, "mould level signal noisier", f"σ {l0:.2f} → {l1:.2f} mm")]
@@ -274,6 +278,13 @@ def run_one(name: str, duration: str | None = None) -> dict:
         return out
     hours = summary["sim_hours"] - 1.0
     ref = {"kwh_per_t": 443.0, "cw": 27.5}
+    if name == "caster_spray_restriction":
+        # Steel temperature changes the surface by a few °C too, so compare with an identical run without the restriction.
+        ctl = Collector([("caster", "strand_surface_temp_c_z3")])
+        plant, _ = build(Scenario.load(name), outputs=[ctl])     # no ScenarioRunner, so no conditions are applied
+        plant.warmup()
+        plant.run(6.5 * H)
+        ref["z3_surface_c"] = ctl.mean("caster", "strand_surface_temp_c_z3", 5.0, 6.3)
     out["checks"] = generic_checks(name, col, summary, hours) + specific_checks(name, col, ref)
     taps = col.ev("tap_end")
     out["kpis"] = {
@@ -323,7 +334,6 @@ def main() -> int:
     a = ap.parse_args()
     names = a.only or list_scenarios()
     # longest first so the pool finishes evenly
-    from steelsim.scenarios.engine import Scenario
     names.sort(key=lambda n: -Scenario.load(n).duration_s)
     with mp.get_context("fork").Pool(a.workers) as pool:
         results = []

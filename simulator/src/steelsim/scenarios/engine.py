@@ -102,7 +102,6 @@ class ScenarioRunner:
         self.plant = plant
         self.sc = scenario
         self.t0 = plant.clock.t          # call after warmup
-        self.active_ramps: list[Action] = []
         plant.step_hooks.append(self._hook)
         plant.scenario_log({"action": "scenario_start", "scenario": scenario.name,
                             "description": scenario.description, "duration_s": scenario.duration_s})
@@ -123,15 +122,15 @@ class ScenarioRunner:
                 if a.start_value is None:
                     a.start_value = float(self.plant.get_param(a.target))
                 a.at_actual = t
-                self.active_ramps.append(a)
+                self.plant.active_ramps.append(a)
                 self.plant.scenario_log({"action": "ramp", "target": a.target, "from": a.start_value,
                                          "to": a.value, "over_s": a.over})
         still = []
-        for a in self.active_ramps:
+        for a in self.plant.active_ramps:
             frac = 1.0 if a.over <= 0 else min(1.0, (t - a.at_actual) / a.over)
             self.plant.set_param(a.target, a.start_value + (a.value - a.start_value) * frac)
             if frac < 1.0:
                 still.append(a)
             else:
                 self.plant.scenario_log({"action": "ramp_complete", "target": a.target, "value": a.value})
-        self.active_ramps = still
+        self.plant.active_ramps = still

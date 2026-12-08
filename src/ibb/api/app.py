@@ -1,4 +1,4 @@
-"""FastAPI backend: bounded queries, investigation trigger, human review, and HTTP ingest.
+"""FastAPI backend: read incidents, run investigations, record reviews, approve fixes.
 
 Run:  ibb api   ->  http://127.0.0.1:8000/docs
 """
@@ -6,128 +6,115 @@ Run:  ibb api   ->  http://127.0.0.1:8000/docs
 from __future__ import annotations
 
 import threading
-from typing import Any
+from dataclasses import asdict
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from ..agent.coordinator import investigate
 from ..agent.report import render_markdown
 from ..config import Config, load_config
-from ..investigation_tools.knowledge import CAUSES
+from ..investigation_tools.knowledge import causes_for
 from ..memory.db import Memory
-from ..pipeline import Pipeline, load_detectors
-from ..schema import Sample
+from ..pipeline import approve_fix, load_baseline
+from ..schema import UNITS, asset_id, unit_of
 
-app = FastAPI(title="Infrastructure Black Box", version="0.1.0")
+app = FastAPI(title="Infrastructure Black Box - steel plant", version="0.2.0")
 _lock = threading.Lock()
 _state: dict[str, Any] = {}
 
 
 def get_ctx() -> tuple[Config, Memory]:
     if "cfg" not in _state:
-        cfg = load_config()
-        _state["cfg"] = cfg
-        _state["mem"] = Memory(cfg.db_path)
+        _state["cfg"] = load_config()
+        _state["mem"] = Memory(_state["cfg"].db_path)
     return _state["cfg"], _state["mem"]
 
 
-def _event_dict(e) -> dict:
-    return {k: getattr(e, k) for k in ("event_id", "asset_id", "experiment_id", "start_time", "end_time", "event_type",
-                                       "sensor_name", "feature", "observed_value", "baseline_value", "deviation",
-                                       "detector", "score", "severity", "quality_flag", "window_ids")}
+def _public(inc: dict) -> dict:
+    return {k: v for k, v in inc.items() if k != "ground_truth_label"}      # the answers are never exposed
 
 
-def _public_incident(inc: dict) -> dict:
-    inc = dict(inc)
-    inc.pop("ground_truth_label", None)  # never exposed through the API
+def _incident(mem: Memory, incident_id: int) -> dict:
+    inc = mem.incident(incident_id)
+    if not inc:
+        raise HTTPException(404, "incident not found")
     return inc
 
 
 @app.get("/health")
 def health(ctx=Depends(get_ctx)):
     cfg, mem = ctx
-    return {"ok": True, "db": str(cfg.db_path), "asset_id": cfg.asset_id,
-            "baseline": mem.load_baseline(cfg.asset_id) is not None}
+    return {"ok": True, "plant_id": cfg.plant_id,
+            "baseline": {u: mem.load_baseline(asset_id(cfg.plant_id, u)) is not None for u in UNITS}}
 
 
-@app.get("/latest")
-def latest(ctx=Depends(get_ctx)):
+@app.get("/runs")
+def runs(ctx=Depends(get_ctx)):
+    return [{k: v for k, v in e.items() if k not in ("scenario_label", "ground_truth_json")}
+            for e in ctx[1].experiments(split="live")]
+
+
+@app.get("/runs/{experiment_id}/latest")
+def latest(experiment_id: str, ctx=Depends(get_ctx)):
     cfg, mem = ctx
-    return mem.latest_measurement(cfg.asset_id) or {}
-
-
-@app.get("/experiments")
-def experiments(ctx=Depends(get_ctx)):
-    return [{k: v for k, v in e.items() if k not in ("scenario_label", "ground_truth_json")} for e in ctx[1].experiments()]
-
-
-@app.get("/experiments/{experiment_id}/measurements")
-def measurements(experiment_id: str, t0: float | None = None, t1: float | None = None, max_points: int = 2000,
-                 ctx=Depends(get_ctx)):
-    return ctx[1].measurements(experiment_id, t0, t1, min(max_points, 20000))
-
-
-@app.get("/experiments/{experiment_id}/events")
-def experiment_events(experiment_id: str, ctx=Depends(get_ctx)):
-    return [_event_dict(e) for e in ctx[1].events(experiment_id)]
+    out = {}
+    for u in UNITS:
+        w = mem.windows(experiment_id, asset_id(cfg.plant_id, u), limit=1)
+        out[u] = {"ts": w[0].end, "signals": w[0].signals, "indicators": w[0].features} if w else None
+    return out
 
 
 @app.get("/incidents")
 def incidents(status: str | None = None, ctx=Depends(get_ctx)):
-    return [_public_incident(i) for i in ctx[1].incidents(status=status)]
+    return [_public(i) for i in ctx[1].incidents(status=status)]
 
 
 @app.get("/incidents/{incident_id}")
 def incident(incident_id: int, ctx=Depends(get_ctx)):
     mem = ctx[1]
-    inc = mem.incident(incident_id)
-    if not inc:
-        raise HTTPException(404, "incident not found")
-    return {"incident": _public_incident(inc), "events": [_event_dict(e) for e in mem.events_by_ids(inc["event_ids"])],
+    inc = _incident(mem, incident_id)
+    return {"incident": _public(inc), "events": [asdict(e) for e in mem.events_by_ids(inc["event_ids"])],
             "links": mem.event_links(inc["event_ids"]), "investigation": mem.latest_investigation(incident_id),
-            "reviews": mem.reviews(incident_id)}
+            "reviews": mem.reviews(incident_id), "commands": mem.commands(incident_id=incident_id)}
 
 
 @app.get("/incidents/{incident_id}/report.md", response_class=PlainTextResponse)
 def incident_report(incident_id: int, ctx=Depends(get_ctx)):
     mem = ctx[1]
-    inc, inv = mem.incident(incident_id), mem.latest_investigation(incident_id)
-    if not inc or not inv:
-        raise HTTPException(404, "no investigation for this incident")
+    inc, inv = _incident(mem, incident_id), mem.latest_investigation(incident_id)
+    if not inv:
+        raise HTTPException(404, "not investigated yet")
     return render_markdown(inv["report"], inc, inv)
 
 
 class InvestigateBody(BaseModel):
-    mode: str | None = Field(None, description="threshold | anomaly_profile | current_incident | full | llm")
+    mode: Literal["threshold", "anomaly_profile", "current_incident", "full"] | None = None
 
 
 @app.post("/incidents/{incident_id}/investigate")
 def run_investigation(incident_id: int, body: InvestigateBody, ctx=Depends(get_ctx)):
     cfg, mem = ctx
-    if not mem.incident(incident_id):
-        raise HTTPException(404, "incident not found")
-    baseline, _ = load_detectors(cfg, mem, cfg.asset_id)
+    inc = _incident(mem, incident_id)
     with _lock:
-        res = investigate(cfg, mem, incident_id, baseline, mode=body.mode)
-    return res
+        return investigate(cfg, mem, incident_id, load_baseline(mem, inc["asset_id"]), mode=body.mode)
 
 
 class ReviewBody(BaseModel):
-    decision: str = Field(..., pattern="^(confirm|correct|inconclusive)$")
+    decision: Literal["confirm", "correct", "inconclusive"]
     confirmed_cause: str | None = None
-    reviewer: str = "technician"
+    reviewer: str = "engineer"
     note: str = ""
-    action_taken: str | None = None
-    outcome: str | None = None
 
 
 @app.post("/incidents/{incident_id}/review")
 def review(incident_id: int, body: ReviewBody, ctx=Depends(get_ctx)):
-    cfg, mem = ctx
-    if body.confirmed_cause and body.confirmed_cause not in CAUSES:
-        raise HTTPException(422, f"confirmed_cause must be one of {CAUSES}")
+    mem = ctx[1]
+    possible = causes_for(unit_of(_incident(mem, incident_id)["asset_id"]))
+    if body.confirmed_cause and body.confirmed_cause not in possible:
+        raise HTTPException(422, f"confirmed_cause must be one of {possible}")
     inv = mem.latest_investigation(incident_id)
     with _lock:
         try:
@@ -135,81 +122,20 @@ def review(incident_id: int, body: ReviewBody, ctx=Depends(get_ctx)):
                                  inv["investigation_id"] if inv else None)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
-        if body.action_taken:
-            mem.add_maintenance(cfg.asset_id, body.note, body.action_taken, body.outcome or "", incident_id, body.reviewer)
         mem.commit()
     return {"review_id": rid}
 
 
-class MaintenanceBody(BaseModel):
-    note: str
-    action_taken: str = ""
-    outcome: str = ""
-    incident_id: int | None = None
-    author: str = "technician"
+class ApproveBody(BaseModel):
+    approved_by: str
 
 
-@app.post("/maintenance")
-def add_maintenance(body: MaintenanceBody, ctx=Depends(get_ctx)):
-    cfg, mem = ctx
+@app.post("/incidents/{incident_id}/approve-fix")
+def approve(incident_id: int, body: ApproveBody, ctx=Depends(get_ctx)):
+    mem = ctx[1]
+    _incident(mem, incident_id)
     with _lock:
-        aid = mem.add_maintenance(cfg.asset_id, body.note, body.action_taken, body.outcome, body.incident_id, body.author)
-        mem.commit()
-    return {"action_id": aid}
-
-
-# ---------------------------------------------------------------- HTTP ingest (ESP32 over Wi-Fi, optional)
-class StartBody(BaseModel):
-    experiment_id: str
-    label: str | None = None
-    notes: str = ""
-
-
-class PacketBody(BaseModel):
-    ts: float
-    seq: int
-    vib_rms: float | None = None
-    vib_peak: float | None = None
-    current_a: float | None = None
-    temp_c: float | None = None
-    rpm: float | None = None
-    flow_lpm: float | None = None
-    flags: int = 0
-
-
-@app.post("/ingest/start")
-def ingest_start(body: StartBody, ctx=Depends(get_ctx)):
-    cfg, mem = ctx
-    with _lock:
-        if "pipe" in _state:
-            _state.pop("pipe").finish()
-        mem.upsert_asset(cfg.asset_id, cfg.sensors["asset"].get("name", ""), cfg.sensors["asset"].get("kind", ""))
-        mem.create_experiment(body.experiment_id, cfg.asset_id, "http", body.label,
-                              {"label": body.label, "source": "bench", "notes": body.notes}, "live")
-        baseline, iforest = load_detectors(cfg, mem, cfg.asset_id)
-        pipe = Pipeline(cfg, mem, body.experiment_id, cfg.asset_id, baseline, iforest, body.label)
-        pipe.on_incident_closed = lambda inc: investigate(cfg, mem, inc.incident_id, pipe.baseline)
-        _state["pipe"] = pipe
-    return {"ok": True}
-
-
-@app.post("/ingest/packets")
-def ingest_packets(packets: list[PacketBody], ctx=Depends(get_ctx)):
-    cfg, _ = ctx
-    if "pipe" not in _state:
-        raise HTTPException(409, "call /ingest/start first")
-    with _lock:
-        for p in packets:
-            d = p.model_dump()
-            _state["pipe"].push(Sample(ts=d.pop("ts"), seq=d.pop("seq"), asset_id=cfg.asset_id,
-                                       flags=d.pop("flags"), values=d))
-    return {"accepted": len(packets)}
-
-
-@app.post("/ingest/stop")
-def ingest_stop():
-    with _lock:
-        if "pipe" not in _state:
-            return {"incidents": []}
-        incs = _state.pop("pipe").finish()
-    return {"incidents": [i.incident_id for i in incs]}
+        try:
+            return {"command_ids": approve_fix(mem, incident_id, body.approved_by)}
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e

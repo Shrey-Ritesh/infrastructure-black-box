@@ -1,0 +1,18 @@
+[theme]
+base = "light"
+primaryColor = "#d9540f"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f1f3f5"
+textColor = "#1d262d"
+borderColor = "#cfd6dc"
+font = "'Avenir Next', 'Segoe UI', Arial, sans-serif"
+baseRadius = "2px"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "localhost"      # only this computer can open the dashboard

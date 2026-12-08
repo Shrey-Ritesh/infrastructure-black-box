@@ -79,7 +79,7 @@ Heat cycle ~45–60 min. Phases: `charging → bore_in → melting → refining 
 |---|---|---|---|
 | `tundish_weight_t` | t | 2 s | Mass balance |
 | `tundish_temp_c` | °C | 2 s | Ladle temperature, heat loss |
-| `superheat_c` | °C | 2 s | Tundish temperature − liquidus of the grade |
+| `superheat_c` | °C | 2 s | Tundish temperature − liquidus of the steel in the tundish (mixes gradually after a grade change) |
 | `ladle_gate_pct`, `ladle_weight_t` | %, t | 1–2 s | Slide-gate PID holding tundish weight; steel left in the ladle |
 | `stopper_position_pct`, `stopper_argon_nlmin` | %, NL/min | 1–2 s | Mould level PID output |
 | `mould_level_mm` | mm | 0.5 s | Inflow − outflow, plus turbulence noise |

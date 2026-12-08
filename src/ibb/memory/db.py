@@ -1,13 +1,12 @@
 """Infrastructure Memory - SQLite schema and repository.
 
 Three kinds of memory (concept doc section 7):
-  operational : experiments, measurements, feature windows, baselines
+  operational : experiments (runs), feature windows, process events, baselines
   incident    : events, event_links, incidents, incident_events, incident_links
-  diagnostic  : investigations, diagnoses (AI hypotheses), reviews and maintenance_actions
-                (human-verified outcomes). Verified findings are stored separately from hypotheses.
+  diagnostic  : investigations, diagnoses (AI hypotheses), reviews, maintenance_actions (human-verified
+                outcomes) and commands (fixes a human approved). Findings are kept apart from hypotheses.
 
-Measurements are stored wide (one row per packet) for efficiency; this is equivalent to the
-long format (sensor_name, value) in Appendix B - see docs/architecture.md.
+Raw telemetry (~50 MB per simulated hour) is not copied here: windows keep the one-minute mean of every signal.
 """
 
 from __future__ import annotations
@@ -18,7 +17,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from ..schema import CHANNELS, Event, FeatureWindow, Incident, Sample
+from ..schema import Event, FeatureWindow, Incident
+from .similarity import build_signature
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS experiments (
     experiment_id TEXT PRIMARY KEY,
     asset_id TEXT NOT NULL REFERENCES assets(asset_id),
-    source TEXT,                 -- simulator | serial | mqtt | replay
+    source TEXT,                 -- simulator | mqtt | replay
     scenario_label TEXT,         -- ground truth label (never shown to the investigator)
     ground_truth_json TEXT,
     split TEXT,                  -- train | test | live
@@ -40,40 +40,48 @@ CREATE TABLE IF NOT EXISTS experiments (
     notes TEXT
 );
 
-CREATE TABLE IF NOT EXISTS measurements (
+CREATE TABLE IF NOT EXISTS process_events (      -- plant facts (heats, slabs, coils, phases), not detections
     id INTEGER PRIMARY KEY,
     experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id) ON DELETE CASCADE,
-    asset_id TEXT NOT NULL,
-    ts REAL NOT NULL, seq INTEGER,
-    vib_rms REAL, vib_peak REAL, current_a REAL, temp_c REAL, rpm REAL, flow_lpm REAL,
-    quality_flags INTEGER DEFAULT 0
+    unit TEXT, ts REAL, event TEXT,
+    heat_id TEXT, ladle_id TEXT, slab_id TEXT, coil_id TEXT,
+    data_json TEXT
 );
-CREATE INDEX IF NOT EXISTS ix_meas_exp_ts ON measurements(experiment_id, ts);
+CREATE INDEX IF NOT EXISTS ix_pe_exp ON process_events(experiment_id, ts);
+
+CREATE TABLE IF NOT EXISTS commands (            -- fixes approved by a human, sent to the plant
+    command_id INTEGER PRIMARY KEY,
+    experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id) ON DELETE CASCADE,
+    incident_id INTEGER REFERENCES incidents(incident_id) ON DELETE CASCADE,
+    command_json TEXT NOT NULL,
+    status TEXT NOT NULL,        -- approved -> sent -> accepted -> applied | rejected
+    detail TEXT, approved_by TEXT, created_at REAL
+);
 
 CREATE TABLE IF NOT EXISTS feature_windows (
     window_id INTEGER PRIMARY KEY,
     experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id) ON DELETE CASCADE,
     asset_id TEXT NOT NULL,
     window_start REAL NOT NULL, window_end REAL NOT NULL,
+    signals_json TEXT NOT NULL,
     features_json TEXT NOT NULL,
     quality_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_fw_exp ON feature_windows(experiment_id, window_start);
+CREATE INDEX IF NOT EXISTS ix_fw_exp ON feature_windows(experiment_id, asset_id, window_start);
 
 CREATE TABLE IF NOT EXISTS baselines (
     asset_id TEXT PRIMARY KEY,
     stats_json TEXT NOT NULL,
-    n_windows INTEGER, source TEXT, created_at REAL,
-    model_blob BLOB               -- pickled Isolation Forest (optional)
+    n_windows INTEGER, source TEXT, created_at REAL
 );
 
 CREATE TABLE IF NOT EXISTS events (
     event_id INTEGER PRIMARY KEY,
     asset_id TEXT NOT NULL, experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id) ON DELETE CASCADE,
     start_time REAL NOT NULL, end_time REAL,
-    event_type TEXT NOT NULL, sensor_name TEXT, feature TEXT,
+    event_type TEXT NOT NULL, component TEXT, feature TEXT,
     observed_value REAL, baseline_value REAL, deviation REAL,
-    detector TEXT, score REAL, severity TEXT, quality_flag TEXT,
+    detector TEXT, score REAL, severity TEXT,
     window_ids_json TEXT, details_json TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_events_exp ON events(experiment_id, start_time);
@@ -161,7 +169,7 @@ class Memory:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path, check_same_thread=False)
+        self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
 
@@ -211,101 +219,92 @@ class Memory:
         return dict(r[0]) if r else None
 
     # ------------------------------------------------------------------ operational memory
-    def insert_measurements(self, experiment_id: str, samples: list[Sample]) -> None:
-        rows = []
-        for s in samples:
-            qf = s.flags
-            for f in s.channel_flags.values():
-                qf |= f
-            rows.append((experiment_id, s.asset_id, s.ts, s.seq, *(s.values.get(c) for c in CHANNELS), qf))
-        self.conn.executemany(
-            "INSERT INTO measurements(experiment_id,asset_id,ts,seq,vib_rms,vib_peak,current_a,temp_c,rpm,flow_lpm,"
-            "quality_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
+    def insert_windows(self, windows: list[FeatureWindow]) -> None:
+        for w in windows:
+            w.window_id = self.conn.execute(
+                "INSERT INTO feature_windows(experiment_id,asset_id,window_start,window_end,signals_json,features_json,"
+                "quality_json) VALUES(?,?,?,?,?,?,?)",
+                (w.experiment_id, w.asset_id, w.start, w.end, _j(w.signals), _j(w.features), _j(w.quality))).lastrowid
 
-    def measurements(self, experiment_id: str, t0: float | None = None, t1: float | None = None,
-                     max_points: int | None = None) -> list[dict]:
-        sql = "SELECT * FROM measurements WHERE experiment_id=?"
-        args: list = [experiment_id]
-        if t0 is not None:
-            sql += " AND ts>=?"; args.append(t0)
-        if t1 is not None:
-            sql += " AND ts<=?"; args.append(t1)
-        rows = [dict(r) for r in self._q(sql + " ORDER BY ts", args)]
-        if max_points and len(rows) > max_points:
-            step = len(rows) // max_points + 1
-            rows = rows[::step]
-        return rows
-
-    def latest_measurement(self, asset_id: str) -> dict | None:
-        r = self._q("SELECT * FROM measurements WHERE asset_id=? ORDER BY ts DESC LIMIT 1", [asset_id])
-        return dict(r[0]) if r else None
-
-    def insert_window(self, w: FeatureWindow) -> int:
-        cur = self.conn.execute(
-            "INSERT INTO feature_windows(experiment_id,asset_id,window_start,window_end,features_json,quality_json)"
-            " VALUES(?,?,?,?,?,?)", (w.experiment_id, w.asset_id, w.start, w.end, _j(w.features), _j(w.quality)))
-        w.window_id = cur.lastrowid
-        return w.window_id
-
-    def windows(self, experiment_id: str, t0: float | None = None, t1: float | None = None) -> list[FeatureWindow]:
+    def windows(self, experiment_id: str, asset_id: str | None = None, t0: float | None = None,
+                t1: float | None = None, limit: int | None = None) -> list[FeatureWindow]:
+        """Oldest first. `limit` keeps the most recent ones."""
         sql, args = "SELECT * FROM feature_windows WHERE experiment_id=?", [experiment_id]
+        if asset_id:
+            sql += " AND asset_id=?"; args.append(asset_id)
         if t0 is not None:
-            sql += " AND window_end>=?"; args.append(t0)
+            sql += " AND window_end>?"; args.append(t0)
         if t1 is not None:
-            sql += " AND window_start<=?"; args.append(t1)
-        return [self._row_window(r) for r in self._q(sql + " ORDER BY window_start", args)]
+            sql += " AND window_start<?"; args.append(t1)
+        sql += " ORDER BY window_start DESC"
+        if limit:
+            sql += " LIMIT ?"; args.append(limit)
+        return [self._row_window(r) for r in reversed(self._q(sql, args))]
 
     def windows_by_ids(self, ids: list[int]) -> list[FeatureWindow]:
-        if not ids:
-            return []
         qs = ",".join("?" * len(ids))
         return [self._row_window(r) for r in self._q(f"SELECT * FROM feature_windows WHERE window_id IN ({qs}) "
-                                                      "ORDER BY window_start", ids)]
+                                                     "ORDER BY window_start", ids)] if ids else []
 
     @staticmethod
     def _row_window(r: sqlite3.Row) -> FeatureWindow:
         return FeatureWindow(r["window_id"], r["experiment_id"], r["asset_id"], r["window_start"], r["window_end"],
-                             _uj(r["features_json"], {}), _uj(r["quality_json"], {}))
+                             _uj(r["signals_json"], {}), _uj(r["features_json"], {}), _uj(r["quality_json"], {}))
 
-    def save_baseline(self, asset_id: str, stats: dict, n_windows: int, source: str,
-                      model_blob: bytes | None = None) -> None:
-        self.conn.execute(
-            "INSERT INTO baselines(asset_id,stats_json,n_windows,source,created_at,model_blob) VALUES(?,?,?,?,?,?) "
-            "ON CONFLICT(asset_id) DO UPDATE SET stats_json=excluded.stats_json, n_windows=excluded.n_windows, "
-            "source=excluded.source, created_at=excluded.created_at, model_blob=excluded.model_blob",
-            (asset_id, _j(stats), n_windows, source, time.time(), model_blob))
+    def insert_process_events(self, experiment_id: str, rows: list[dict]) -> None:
+        self.conn.executemany(
+            "INSERT INTO process_events(experiment_id,unit,ts,event,heat_id,ladle_id,slab_id,coil_id,data_json)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            [(experiment_id, r["unit"], r["ts"], r["event"], *(r["material"].get(k) for k in
+              ("heat_id", "ladle_id", "slab_id", "coil_id")), _j(r["data"])) for r in rows])
+
+    def process_events(self, experiment_id: str, unit: str | None = None, t0: float | None = None,
+                       t1: float | None = None, material_id: str | None = None, limit: int = 100) -> list[dict]:
+        sql, args = "SELECT * FROM process_events WHERE experiment_id=?", [experiment_id]
+        if unit:
+            sql += " AND unit=?"; args.append(unit)
+        if t0 is not None:
+            sql += " AND ts>=?"; args.append(t0)
+        if t1 is not None:
+            sql += " AND ts<=?"; args.append(t1)
+        if material_id:
+            sql += " AND ? IN (heat_id, ladle_id, slab_id, coil_id)"; args.append(material_id)
+        rows = [dict(r) for r in self._q(sql + " ORDER BY ts DESC, id DESC LIMIT ?", [*args, limit])]
+        for r in rows:
+            r["data"] = _uj(r.pop("data_json"), {})
+        return rows[::-1]
+
+    def save_baseline(self, asset_id: str, stats: dict, n_windows: int, source: str) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO baselines(asset_id,stats_json,n_windows,source,created_at) "
+                          "VALUES(?,?,?,?,?)", (asset_id, _j(stats), n_windows, source, time.time()))
 
     def load_baseline(self, asset_id: str) -> dict | None:
         r = self._q("SELECT * FROM baselines WHERE asset_id=?", [asset_id])
-        if not r:
-            return None
-        d = dict(r[0])
-        d["stats"] = {k: tuple(v) for k, v in _uj(d.pop("stats_json"), {}).items()}
-        return d
+        return {**_uj(r[0]["stats_json"]), "n_windows": r[0]["n_windows"], "source": r[0]["source"]} if r else None
 
     # ------------------------------------------------------------------ incident memory
     def save_event(self, e: Event) -> int:
-        vals = (e.asset_id, e.experiment_id, e.start_time, e.end_time, e.event_type, e.sensor_name, e.feature,
-                e.observed_value, e.baseline_value, e.deviation, e.detector, e.score, e.severity, e.quality_flag,
+        vals = (e.asset_id, e.experiment_id, e.start_time, e.end_time, e.event_type, e.component, e.feature,
+                e.observed_value, e.baseline_value, e.deviation, e.detector, e.score, e.severity,
                 _j([w for w in e.window_ids if w is not None]), _j(e.details))
         if e.event_id is None:
             cur = self.conn.execute(
-                "INSERT INTO events(asset_id,experiment_id,start_time,end_time,event_type,sensor_name,feature,"
-                "observed_value,baseline_value,deviation,detector,score,severity,quality_flag,window_ids_json,details_json)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
+                "INSERT INTO events(asset_id,experiment_id,start_time,end_time,event_type,component,feature,"
+                "observed_value,baseline_value,deviation,detector,score,severity,window_ids_json,details_json)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
             e.event_id = cur.lastrowid
         else:
             self.conn.execute(
-                "UPDATE events SET asset_id=?,experiment_id=?,start_time=?,end_time=?,event_type=?,sensor_name=?,"
-                "feature=?,observed_value=?,baseline_value=?,deviation=?,detector=?,score=?,severity=?,quality_flag=?,"
+                "UPDATE events SET asset_id=?,experiment_id=?,start_time=?,end_time=?,event_type=?,component=?,"
+                "feature=?,observed_value=?,baseline_value=?,deviation=?,detector=?,score=?,severity=?,"
                 "window_ids_json=?,details_json=? WHERE event_id=?", (*vals, e.event_id))
         return e.event_id
 
     @staticmethod
     def _row_event(r: sqlite3.Row) -> Event:
         return Event(r["event_id"], r["asset_id"], r["experiment_id"], r["start_time"], r["end_time"], r["event_type"],
-                     r["sensor_name"], r["feature"], r["observed_value"], r["baseline_value"], r["deviation"],
-                     r["detector"], r["score"], r["severity"], r["quality_flag"], _uj(r["window_ids_json"], []),
+                     r["component"], r["feature"], r["observed_value"], r["baseline_value"], r["deviation"],
+                     r["detector"], r["score"], r["severity"], _uj(r["window_ids_json"], []),
                      _uj(r["details_json"], {}))
 
     def events(self, experiment_id: str | None = None, asset_id: str | None = None, t0: float | None = None,
@@ -337,25 +336,19 @@ class Memory:
         qs = ",".join("?" * len(event_ids))
         return [dict(r) for r in self._q(f"SELECT * FROM event_links WHERE source_event_id IN ({qs})", event_ids)]
 
-    def save_incident(self, inc: Incident, signature: dict | None = None) -> int:
+    def save_incident(self, inc: Incident) -> int:
+        """Status and confirmed cause are set by investigation/review (possibly in another process), never here."""
         if inc.incident_id is None:
-            cur = self.conn.execute(
+            inc.incident_id = self.conn.execute(
                 "INSERT INTO incidents(asset_id,experiment_id,start_time,end_time,severity,status,trigger,"
-                "ground_truth_label,confirmed_cause,signature_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "ground_truth_label,signature_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (inc.asset_id, inc.experiment_id, inc.start_time, inc.end_time, inc.severity, inc.status, inc.trigger,
-                 inc.ground_truth_label, inc.confirmed_cause, _j(signature or {}), time.time()))
-            inc.incident_id = cur.lastrowid
-        else:
-            self.conn.execute(
-                "UPDATE incidents SET start_time=?,end_time=?,severity=?,status=?,trigger=?,ground_truth_label=?,"
-                "confirmed_cause=? WHERE incident_id=?",
-                (inc.start_time, inc.end_time, inc.severity, inc.status, inc.trigger, inc.ground_truth_label,
-                 inc.confirmed_cause, inc.incident_id))
-            if signature is not None:
-                self.conn.execute("UPDATE incidents SET signature_json=? WHERE incident_id=?",
-                                  (_j(signature), inc.incident_id))
+                 inc.ground_truth_label, "{}", time.time())).lastrowid
         for eid in inc.event_ids:
             self.conn.execute("INSERT OR IGNORE INTO incident_events VALUES(?,?)", (inc.incident_id, eid))
+        self.conn.execute("UPDATE incidents SET start_time=?,end_time=?,severity=?,signature_json=? WHERE incident_id=?",
+                          (inc.start_time, inc.end_time, inc.severity, _j(build_signature(self.events_by_ids(inc.event_ids))),
+                           inc.incident_id))
         return inc.incident_id
 
     def incident(self, incident_id: int) -> dict | None:
@@ -380,7 +373,7 @@ class Memory:
             if not experiment_ids:
                 return []
             sql += f" AND experiment_id IN ({','.join('?' * len(experiment_ids))})"; args += experiment_ids
-        return [self.incident(r["incident_id"]) for r in self._q(sql + " ORDER BY start_time DESC", args)]
+        return [self.incident(r["incident_id"]) for r in self._q(sql + " ORDER BY incident_id DESC", args)]
 
     def set_incident_status(self, incident_id: int, status: str, confirmed_cause: str | None = None) -> None:
         self.conn.execute("UPDATE incidents SET status=?, confirmed_cause=COALESCE(?, confirmed_cause) "
@@ -453,3 +446,23 @@ class Memory:
         if before_ts is not None:
             sql += " AND ts<=?"; args.append(before_ts)
         return [dict(r) for r in self._q(sql + " ORDER BY ts DESC LIMIT ?", [*args, limit])]
+
+    # ------------------------------------------------------------------ approved fixes
+    def add_command(self, experiment_id: str, incident_id: int, command: dict, approved_by: str) -> int:
+        return self.conn.execute(
+            "INSERT INTO commands(experiment_id,incident_id,command_json,status,approved_by,created_at) VALUES(?,?,?,?,?,?)",
+            (experiment_id, incident_id, _j(command), "approved", approved_by, time.time())).lastrowid
+
+    def commands(self, experiment_id: str | None = None, incident_id: int | None = None,
+                 status: str | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM commands WHERE 1=1", []
+        for col, v in (("experiment_id", experiment_id), ("incident_id", incident_id), ("status", status)):
+            if v is not None:
+                sql += f" AND {col}=?"; args.append(v)
+        rows = [dict(r) for r in self._q(sql + " ORDER BY command_id", args)]
+        for r in rows:
+            r["command"] = _uj(r.pop("command_json"))
+        return rows
+
+    def set_command_status(self, command_id: int, status: str, detail: str = "") -> None:
+        self.conn.execute("UPDATE commands SET status=?, detail=? WHERE command_id=?", (status, detail, command_id))

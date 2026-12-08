@@ -17,6 +17,7 @@ UA_LINING = 1500.0      # W/K steel -> lining (full ladle)
 UA_SHELL = 380.0        # W/K lining -> outside (new lining)
 UA_OPEN = 1800.0        # W/K empty ladle, lid off
 SURFACE_LOSS_W = 0.18e6
+POUR_LOSS_FACTOR = 0.7  # ladle on the caster: lid on, lining already soaked
 LINING_LIFE = 80
 
 
@@ -84,8 +85,13 @@ class LadleFleet:
                 heat = lad.heat
                 C_s = max(heat.mass_t, 1.0) * 1000.0 * 820.0
                 fill = min(heat.mass_t / 100.0, 1.2)
-                q_lin = UA_LINING * (0.15 + 0.85 * fill) * (heat.temp_c - lad.lining_temp_c)
-                q_surf = SURFACE_LOSS_W * (0.3 + 0.7 * fill) + self.stirring.get(lad.ladle_id, 0.0)
+                if lad.location == "casting":
+                    # losses shrink with the steel left, so the last tonnes do not over-cool as one small lump
+                    f_lin = f_surf = POUR_LOSS_FACTOR * fill
+                else:
+                    f_lin, f_surf = 0.15 + 0.85 * fill, 0.3 + 0.7 * fill
+                q_lin = UA_LINING * f_lin * (heat.temp_c - lad.lining_temp_c)
+                q_surf = SURFACE_LOSS_W * f_surf + self.stirring.get(lad.ladle_id, 0.0)
                 q_in = self.heating.get(lad.ladle_id, 0.0)
                 heat.temp_c += (q_in - q_lin - q_surf) / C_s * h
                 lad.lining_temp_c += (q_lin - q_shell) / C_LINING * h
