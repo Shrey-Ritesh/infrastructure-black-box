@@ -1,55 +1,42 @@
-"""Core record types shared across layers (mirrors Appendix B of the concept doc)."""
+"""Core record types shared across layers."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
 
-CHANNELS = ("vib_rms", "vib_peak", "current_a", "temp_c", "rpm", "flow_lpm")
-
-# Quality flag bits (also produced by the ESP32 firmware, see firmware/config.h)
-Q_OK = 0
-Q_OUT_OF_RANGE = 1 << 0
-Q_MISSING = 1 << 1
-Q_SENSOR_ERROR = 1 << 2   # reported by firmware (e.g. DS18B20 returned -127)
-Q_SEQ_GAP = 1 << 3        # packet(s) lost before this one
-Q_TIME_JUMP = 1 << 4
-
-# Ground-truth / diagnosis labels used across the system.
-FAULT_LABELS = (
-    "normal",
-    "mechanical_imbalance",
-    "loose_mounting",
-    "increased_load",
-    "sensor_fault",
-    "restricted_flow",
-)
+# Plant units in material-flow order. Each one is an asset: "<plant_id>/<unit>".
+UNITS = ("eaf", "lf", "caster", "reheat", "mill", "utilities")
+UNIT_NAMES = {
+    "eaf": "Electric arc furnace",
+    "lf": "Ladle furnace",
+    "caster": "Continuous caster",
+    "reheat": "Reheating furnace",
+    "mill": "Hot strip mill",
+    "utilities": "Utilities",
+}
 
 
-@dataclass
-class Sample:
-    """One packet from the acquisition layer (ESP32 or simulator)."""
+def asset_id(plant_id: str, unit: str) -> str:
+    return f"{plant_id}/{unit}"
 
-    ts: float                    # epoch seconds (host clock, or firmware-synced)
-    seq: int
-    asset_id: str
-    values: dict[str, float | None]
-    flags: int = Q_OK            # packet-level flags from firmware
-    channel_flags: dict[str, int] = field(default_factory=dict)  # filled by validator
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+def unit_of(asset: str) -> str:
+    return asset.rsplit("/", 1)[-1]
 
 
 @dataclass
 class FeatureWindow:
+    """One minute of one unit: mean of every signal, plus engineering indicators and signal health."""
+
     window_id: int | None
     experiment_id: str
     asset_id: str
     start: float
     end: float
-    features: dict[str, float]
-    quality: dict[str, Any]      # e.g. {"valid_fraction": {...}, "frozen": [...], "low_quality": bool}
+    signals: dict[str, float]           # signal -> window mean
+    features: dict[str, float]          # indicator (optionally "name.component") -> value
+    quality: dict[str, Any]             # {"frozen": [signal], "missing": {signal: fraction}}
 
 
 @dataclass
@@ -60,15 +47,14 @@ class Event:
     start_time: float
     end_time: float | None
     event_type: str
-    sensor_name: str
+    component: str                      # e.g. "z3", "p7", "f2", or a signal name for sensor events
     feature: str
-    observed_value: float
+    observed_value: float | None
     baseline_value: float | None
-    deviation: float | None      # z-score (or absolute trend for trend rules)
+    deviation: float | None             # in the rule's own terms (ratio, delta or absolute value)
     detector: str
-    score: float
+    score: float                        # how far past the limit: 1.0 = exactly at the limit
     severity: str
-    quality_flag: str = "valid"
     window_ids: list[int] = field(default_factory=list)
     details: dict[str, Any] = field(default_factory=dict)
 
@@ -85,8 +71,7 @@ class Incident:
     start_time: float
     end_time: float | None
     severity: str
-    status: str                  # open | awaiting_review | confirmed | corrected | inconclusive
+    status: str                         # open | awaiting_review | confirmed | corrected | inconclusive
     trigger: str
     event_ids: list[int] = field(default_factory=list)
     ground_truth_label: str | None = None
-    confirmed_cause: str | None = None

@@ -58,13 +58,13 @@ class Caster(Unit):
         self.on_slab = on_slab or (lambda s: None)
         self.next_ladle_coming: Callable[[], bool] | None = None
         self.slab_len = float(self.cfg.get("slab_length_m", 10.0))
+        self.tundish_t = 0.0
         self.set_grade(grade_name)
 
         self.state = "waiting"
         self.state_t = 0.0
         self.ladle: Ladle | None = None
         self.turret_until = 0.0
-        self.tundish_t = 0.0
         self.tundish_T = 1540.0
         self.level = 0.0               # mm, + = above setpoint reference
         self.speed = RampLimiter(rate=0.25 / 60.0, value=0.0)   # m/min per s
@@ -107,10 +107,13 @@ class Caster(Unit):
         self._register()
 
     def set_grade(self, name: str) -> None:
-        """Grade sets the liquidus used for superheat. The strand thermal model keeps one reference
-        solidification range so a grade change in sequence does not re-interpret the strand's enthalpy."""
+        """Grade of the steel being poured. `liquidus` is that of the steel in the tundish: it takes the
+        grade's value at once only when the tundish is empty, otherwise it follows the mixing in `step`.
+        The strand thermal model keeps one reference solidification range so a grade change in sequence
+        does not re-interpret the strand's enthalpy."""
         self.grade_name = name
-        self.liquidus = grade(name)["liquidus"]
+        if self.tundish_t <= 0.5:
+            self.liquidus = grade(name)["liquidus"]
         if not hasattr(self, "enth"):
             self.enth = Enthalpy(1480.0, 1520.0)
 
@@ -315,6 +318,7 @@ class Caster(Unit):
             mix = inflow_tps * dt / max(self.tundish_t, 1.0)
             loss = 0.35e6 * dt / (max(self.tundish_t, 1.0) * 1000.0 * CP_LIQ)
             self.tundish_T += mix * (T_in - self.tundish_T) - loss
+            self.liquidus += mix * (grade(self.grade_name)["liquidus"] - self.liquidus)
         self.cast_t += dt if self.casting else 0.0
 
         # ---- mould level ----------------------------------------------------------------------
@@ -465,7 +469,7 @@ class Caster(Unit):
     def _open_ladle(self, lad: Ladle) -> None:
         self.ladle = lad
         lad.location = "casting"
-        self.set_grade(lad.heat.grade)          # grade change in sequence: new liquidus from this heat on
+        self.set_grade(lad.heat.grade)          # grade change in sequence: liquidus follows as the heats mix
         self.heat_grades[lad.heat.heat_id] = lad.heat.grade
         self.material_ids["strand1"] = {"heat_id": lad.heat.heat_id, "ladle_id": lad.ladle_id}
         self.event("strand1", "ladle_open", {"ladle_id": lad.ladle_id, "heat_id": lad.heat.heat_id,

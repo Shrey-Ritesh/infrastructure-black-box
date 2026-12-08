@@ -4,15 +4,6 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
-# Physically expected leading sensor per fault (used to score timeline reconstruction).
-EXPECTED_LEADING_SENSOR = {
-    "mechanical_imbalance": {"vibration"},
-    "loose_mounting": {"vibration", "rpm"},
-    "increased_load": {"current", "rpm", "temperature"},
-    "restricted_flow": {"flow"},
-    "sensor_fault": {"current", "temperature", "vibration", "rpm"},  # the faulty channel (data-quality event)
-}
-
 
 def prf(tp: int, fp: int, fn: int) -> dict:
     p = tp / (tp + fp) if tp + fp else 0.0

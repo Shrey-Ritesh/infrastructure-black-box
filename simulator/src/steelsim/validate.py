@@ -25,6 +25,7 @@ TARGETS = {
     "lf.treatment_min": ("LF treatment time [min]", 25.0, 70.0),
     "caster.speed": ("Casting speed while casting [m/min]", 0.85, 1.8),
     "caster.superheat_p50": ("Tundish superheat, median [°C]", 15.0, 35.0),
+    "caster.superheat_p5": ("Tundish superheat, 5th percentile [°C]", 10.0, 35.0),
     "caster.level_std": ("Mould level std at steady speed [mm]", 0.0, 3.0),
     "caster.mould_dt": ("Mould water ΔT broad face [°C]", 5.0, 10.0),
     "caster.shell": ("Shell thickness at mould exit [mm]", 10.0, 25.0),
@@ -131,6 +132,7 @@ def validate_file(path: str | Path, plots_dir: str | Path | None = None) -> Repo
     rep.add("caster.speed", float(np.median(spd[spd > 0.5])) if (spd > 0.5).any() else None)
     sh = vals("caster", "superheat_c")
     rep.add("caster.superheat_p50", float(np.median(sh)) if len(sh) else None)
+    rep.add("caster.superheat_p5", float(np.percentile(sh, 5)) if len(sh) else None)
     lvl = vals("caster", "mould_level_mm")
     rep.add("caster.level_std", float(np.std(lvl)) if len(lvl) else None)
     dtw = vals("caster", "mould_water_dt_c_fixed")

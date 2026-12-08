@@ -1,139 +1,92 @@
-# Infrastructure Black Box
+# Infrastructure Black Box: steel plant
 
-**An agentic AI system for temporal failure reconstruction and root-cause investigation** (SDG 9).
+**A flight recorder and AI failure investigator for a steel plant** (SDG 9). Simulation only, no hardware.
 
-A flight recorder for a machine: it records a motor/pump's operating history, detects abnormal
-behaviour, turns measurements into structured events, reconstructs how an incident unfolded, and
-uses a tool-using AI investigator to produce an **evidence-linked** root-cause report for a human
-to confirm, correct or mark inconclusive. Confirmed outcomes are stored and retrieved in later
-investigations.
+`steelsim` simulates a mini steel plant: electric arc furnace → ladle furnace → continuous caster → reheating
+furnace → hot strip mill, plus utilities. `ibb` watches its signals, spots abnormal behaviour, works out the likely
+cause from the evidence and from similar past incidents, and proposes a fix. **A person approves the fix**, it is
+sent to the simulated plant, and the plant recovers.
 
-> **No hardware yet? Everything runs today.** A built-in simulator produces the same 10 Hz packet
-> stream the ESP32 firmware will send, so the full pipeline, dashboard, investigator and evaluation
-> work now. When the bench is built, switch the source from `simulate` to `record`. Nothing else changes.
-
-## Steel plant simulator
-
-[`simulator/`](simulator/README.md) holds `steelsim`, a separate process simulator for a mini steel plant
-(EAF → ladle furnace → caster → reheating furnace → hot strip mill, plus utilities). It streams ~290 signals
-of realistic telemetry over MQTT or JSONL for the server to consume. It only simulates; detection and fix
-proposals are Phase 2. See [simulator/docs/ADAPTER_SPEC.md](simulator/docs/ADAPTER_SPEC.md) for how this
-pipeline will ingest it.
+```
+steelsim ── telemetry, process events ──▶ 1-minute indicators ─▶ events ─▶ incident ─▶ investigator
+   ▲                                                                                       │
+   └────────────── approved fix ◀── person approves in dashboard / CLI / API ◀── report + proposed fix
+```
 
 ## Quick start
 
 ```bash
 cd infrastructure-black-box
-python3 -m venv .venv && source .venv/bin/activate      # or: uv venv && source .venv/bin/activate
-pip install -e ".[dev,llm]"
+uv venv && source .venv/bin/activate
+uv pip install -e "./simulator[mqtt,dev]" -e ".[dev]"
 
-ibb demo            # builds data/blackbox.db: baseline + 8 confirmed past incidents + 1 new incident
-ibb dashboard       # http://localhost:8501
-pytest              # 22 tests: unit, integration (incl. API + mocked LLM loop), evaluation smoke test
+ibb demo          # once, a few minutes: learns normal behaviour and stores one past incident per fault
 ```
 
-Other useful commands:
+Then use two terminals, both with the venv activated:
 
 ```bash
-ibb simulate --scenario loose_mounting --seed 3                   # one run through the full pipeline
-ibb simulate --scenario increased_load --realtime --speed 10      # watch it live in the dashboard
-ibb incidents                                                     # list incidents + AI verdicts
-ibb investigate 9 --mode full                                     # (re)investigate, prints the report
-ibb review 9 --decision confirm --note "rotor had added mass"     # human verification -> memory
-ibb evaluate                                                      # baselines vs ablations, writes reports/evaluation/
-ibb api                                                           # FastAPI at http://127.0.0.1:8000/docs
+ibb dashboard     # terminal 1: http://localhost:8501
+ibb live          # terminal 2: spray nozzles in caster zone 3 slowly block
 ```
 
-Scenarios: `normal`, `mechanical_imbalance`, `loose_mounting`, `increased_load`, `sensor_fault`,
-`restricted_flow` (pump only).
+`ibb live` runs at 120 simulated seconds per second. When an incident appears, open **Incidents** in the dashboard,
+read the diagnosis and press **Approve and send to the plant**.
+
+```bash
+ibb live --scenario reheat_burner_outage --speed 300    # any scenario in simulator/configs/scenarios
+ibb incidents                                           # list incidents
+ibb investigate 16                                      # print a report
+ibb approve 16                                          # approve a fix without the dashboard
+ibb review 16 --decision confirm --note "nozzles were scaled up"
+ibb evaluate                                            # measure accuracy on held-out runs (slow)
+ibb replay day.jsonl                                    # analyse a saved steelsim file
+ibb live --mqtt localhost                               # listen to a steelsim running elsewhere
+pytest                                                  # ibb tests (simulator tests: cd simulator && pytest)
+```
+
+## Faults it can diagnose
+
+| Unit | Causes |
+|---|---|
+| Arc furnace | wall-panel water leak, hearth lining wear |
+| Ladle furnace | porous plug blockage |
+| Caster | spray nozzle blockage, entry nozzle clogging, mould water restriction, steel too cold |
+| Reheating furnace | burner outage, combustion-air meter error, recuperator fouling |
+| Hot strip mill | bearing wear |
+| Utilities | cooling fan outage, cooling tower fouling, pump wear |
+| Any unit | faulty sensor |
+
+Signs, inspections and fixes for each are in `src/ibb/investigation_tools/knowledge.py`; limits are in
+`configs/thresholds.yaml`.
+
+## Results
+
+`ibb evaluate` (seed 7, not used for tuning) on 57 test runs with other fault locations, severities and climates:
+
+| | Seed 7 | Seed 202 (looked at during development) |
+|---|---|---|
+| Faults detected | 45 of 45 | 29 of 30 (missed mild pump wear) |
+| Cause and fix correct, of those detected | 45 of 45 | 29 of 29 |
+| False alarms on fault-free runs | 0 of 12 | 1 of 6 (cold steel during slow casting) |
+| Median time from fault start to first sign | 23 min | 25 min |
+
+**Read these with care.** They are simulated, the indicators use the same kind of physics as the simulator, and each
+run has one fault with its own clear sign. Even the simplest method (biggest alarm wins) scores 100% on seed 7, so this
+test does **not** show that incident history or the AI improves diagnosis. That needs harder cases: two faults at
+once, faults that look alike, or faults missing from the knowledge base.
 
 ## Using Claude as the investigator
 
-The default investigator is **deterministic** (offline and reproducible). To use the Claude
-tool-calling coordinator instead:
+The default investigator follows fixed rules and works offline. To use Claude instead:
 
 ```bash
-export ANTHROPIC_API_KEY=...            # or `ant auth login`
-ibb investigate 9 --mode llm            # one investigation
-# or make it the default: configs/settings.yaml -> agent.provider: anthropic
+uv pip install -e ".[llm]"
+export ANTHROPIC_API_KEY=...
+ibb investigate 16 --mode llm        # or agent.provider: anthropic in configs/settings.yaml
 ```
 
-The LLM can only call bounded read-only tools (`src/ibb/investigation_tools/tools.py`). It must finish
-with a schema-constrained `submit_report`, and every cited event or incident ID is checked against the
-database. Invalid reports go back to the model to fix. If the LLM is unavailable or fails validation,
-the system falls back to the deterministic investigator. Acquisition and storage never depend on the LLM.
-Model: `claude-opus-5-5` with adaptive thinking and server-side refusal fallback enabled (see `settings.yaml`).
+Claude can only call read-only tools, and every event it cites is checked against the database. Commands come from
+the knowledge base, never from text Claude writes. If Claude fails, the rule-based investigator takes over.
 
-## When the hardware arrives
-
-1. Wire the sensors ([docs/wiring.md](docs/wiring.md)) and read [docs/safety.md](docs/safety.md).
-2. Flash `firmware/esp32_sensor_reader` (set `SIMULATE_SENSORS 1` first to test the USB path with a bare ESP32).
-3. Record normal reference runs, then fit the baseline:
-   ```bash
-   ibb record --label normal --split baseline --no-detect --duration 600 --port /dev/cu.usbserial-XXXX
-   ibb baseline
-   ```
-4. Run labelled fault trials following [docs/experiment_protocol.md](docs/experiment_protocol.md):
-   ```bash
-   ibb record --label mechanical_imbalance --split train --duration 600
-   ```
-5. List each run (with fault onset time) in `data/experiment_log.csv`, then run `ibb evaluate --recorded`.
-   Raw serial logs are kept in `data/raw/<experiment_id>.jsonl`.
-
-Retune `configs/thresholds.yaml` on **training runs only**. The knowledge-base weights in
-`investigation_tools/knowledge.py` are starting points. Update them once real data shows which
-faults your sensors can actually tell apart.
-
-## Architecture
-
-| Layer | Code | Output |
-|---|---|---|
-| 1. Physical asset | the bench (or `acquisition/simulator.py`) | behaviour under labelled conditions |
-| 2. Sensor acquisition | `firmware/`, `acquisition/` (serial, MQTT, HTTP, CSV replay) | timestamped 10 Hz packets |
-| 3. Signal processing & detection | `preprocessing/`, `features/`, `detection/` | feature windows, persistence-filtered events |
-| 4. Infrastructure Memory | `memory/db.py` (SQLite), `event_store/`, `memory/similarity.py` | events, incidents, links, history |
-| 5. Agentic investigation | `investigation_tools/`, `agent/` | ranked, evidence-linked report |
-| 6. Dashboard & human review | `dashboard/app.py`, `api/app.py` | reviewed incident + stored verified outcome |
-
-See [docs/architecture.md](docs/architecture.md) for the data model and design decisions.
-
-## Evaluation
-
-`ibb evaluate` runs the protocol from the concept doc. Splits are by **whole run**, and the
-test runs never feed tuning or history. It compares four methods:
-
-| Mode | What it uses |
-|---|---|
-| `threshold` | largest single-sensor deviation only (alerts baseline) |
-| `anomaly_profile` | cross-sensor deviation profile, no temporal order, no history |
-| `current_incident` | + temporal event order (timeline reconstruction) |
-| `full` | + similar human-confirmed historical incidents |
-| `llm` (optional) | Claude coordinator over the same tools |
-
-Metrics: detection P/R/F1, false alarms per normal run, detection delay, top-1/top-3 accuracy,
-confusion matrices, inconclusive handling, evidence validity, leading-sensor timeline accuracy,
-retrieval hit@k, and investigation time.
-
-> Results on simulated data only validate the software. They are **not experimental results**.
-> Regenerate them on recorded bench runs before reporting anything.
-
-## Repository layout
-
-```
-firmware/esp32_sensor_reader/   ESP32 Arduino sketch + config.h (pins, calibration, SIMULATE_SENSORS)
-configs/                        sensors.yaml, thresholds.yaml, settings.yaml
-src/ibb/
-  acquisition/                  packet parser, serial/MQTT/CSV sources, simulator
-  preprocessing/ features/      validation, windowing, feature extraction
-  detection/                    baseline, rule state machines, Isolation Forest
-  event_store/                  incident lifecycle, PRECEDED_BY / CO_OCCURRED_WITH links
-  memory/                       SQLite Infrastructure Memory, incident signatures & similarity
-  investigation_tools/          bounded tools + engineering knowledge base
-  agent/                        deterministic & Claude coordinators, report schema/validation
-  api/ dashboard/               FastAPI backend, Streamlit dashboard
-  evaluation/                   protocol runner and metrics
-  pipeline.py cli.py
-tests/{unit,integration,evaluation}/
-data/experiment_log.csv         ground-truth log template for bench trials
-docs/                           architecture, wiring, safety, experiment protocol
-```
+See [docs/architecture.md](docs/architecture.md) for the design and [simulator/README.md](simulator/README.md) for the plant.

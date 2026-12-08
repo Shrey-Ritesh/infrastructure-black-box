@@ -54,6 +54,7 @@ class Plant:
         self.ctx = PlantContext(self.plant_id, self.rng, cfg, self._emit, lambda: self.clock.t, lambda: self.clock.ts)
         self.env = simpy.Environment()
         self.step_hooks: list[Callable[[float], None]] = []
+        self.active_ramps: list = []      # gradual changes in progress, managed by ScenarioRunner
         prod = cfg.get("production", {})
         self.prod = {
             "grades": list(prod.get("grades", ["SAE1008"])),
@@ -226,7 +227,11 @@ class Plant:
         head, _, rest = target.partition(".")
         if head not in self.by_name:
             raise KeyError(f"unknown unit {head!r}")
-        return self.by_name[head].maintenance(rest)
+        before = [(a, self.get_param(a.target)) for a in self.active_ramps]
+        result = self.by_name[head].maintenance(rest)
+        # a repaired or replaced part starts fresh: stop any scenario ramp that was wearing it out
+        self.active_ramps = [a for a, v in before if self.get_param(a.target) == v]
+        return result
 
     def signal_catalog(self) -> list[dict[str, Any]]:
         out = []

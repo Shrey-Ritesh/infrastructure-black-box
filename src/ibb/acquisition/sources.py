@@ -1,110 +1,95 @@
-"""Live and recorded data sources. All yield `Sample` objects."""
+"""Where plant messages come from: the simulator in this process, MQTT, or a saved .jsonl file.
+
+Each source calls `on_message(msg)` for telemetry, process events and command acks. None of them passes on
+the scenario log. Live sources also accept commands through `send`.
+"""
 
 from __future__ import annotations
 
-import csv
+import datetime as dt
 import json
 import queue
-import time
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
-from ..schema import CHANNELS, Sample
-from .packet import PacketParser
-
-
-def _with_host_ts(line: str) -> str:
-    if line.startswith("{") and line.endswith("}") and '"host_ts"' not in line:
-        return '{"host_ts":%.3f,%s' % (time.time(), line[1:])
-    return line
+OnMessage = Callable[[dict[str, Any]], None]
 
 
-def serial_source(port: str, baud: int, asset_id: str, raw_log: Path | None = None) -> Iterator[Sample]:
-    """Read JSON lines from the ESP32 over USB serial. Optionally tee raw lines to a log file."""
-    import serial  # pyserial
-
-    parser = PacketParser(asset_id)
-    log = open(raw_log, "a") if raw_log else None
-    try:
-        with serial.Serial(port, baud, timeout=2) as ser:
-            while True:
-                raw = ser.readline()
-                if not raw:
-                    continue
-                line = raw.decode("utf-8", errors="replace").strip()
-                if log and line:
-                    log.write(_with_host_ts(line) + "\n")
-                    log.flush()
-                smp = parser.parse(line)
-                if smp is not None:
-                    yield smp
-    finally:
-        if log:
-            log.close()
-
-
-def mqtt_source(host: str, port: int, topic: str, asset_id: str) -> Iterator[Sample]:
-    """Subscribe to the ESP32's MQTT telemetry topic."""
-    import paho.mqtt.client as mqtt
-
-    q: queue.Queue[str] = queue.Queue(maxsize=10_000)
-
-    def on_message(_c, _u, msg):
-        try:
-            q.put_nowait(msg.payload.decode("utf-8", errors="replace"))
-        except queue.Full:
-            pass  # counted as sequence gaps by the parser
-
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.on_message = on_message
-    client.connect(host, port)
-    client.subscribe(topic, qos=0)
-    client.loop_start()
-    parser = PacketParser(asset_id)
-    try:
-        while True:
-            smp = parser.parse(q.get())
-            if smp is not None:
-                yield smp
-    finally:
-        client.loop_stop()
-        client.disconnect()
-
-
-def jsonl_replay(path: Path, asset_id: str) -> Iterator[Sample]:
-    """Replay a raw serial log captured with --raw-log (timestamps re-anchored)."""
-    parser = PacketParser(asset_id)
-    with open(path) as f:
+def replay(path: Path) -> Iterator[dict[str, Any]]:
+    with open(path, encoding="utf-8") as f:
         for line in f:
-            smp = parser.parse(line)
-            if smp is not None:
-                yield smp
+            if line.strip():
+                yield json.loads(line)
 
 
-CSV_FIELDS = ["ts", "seq", "asset_id", *CHANNELS, "flags"]
+class SimSource:
+    """Runs steelsim in this process. `scenario` is a scenario name or a scenario dict."""
+
+    def __init__(self, scenario: str | dict, on_message: OnMessage, seed: int | None = None, speed: float = 0.0,
+                 start: float | None = None):
+        from steelsim.io.commands import CommandProcessor
+        from steelsim.io.publishers import Publisher
+        from steelsim.runner import build
+        from steelsim.scenarios.engine import Scenario, ScenarioRunner
+
+        class _Callback(Publisher):
+            def publish(self, msg):
+                on_message(msg)
+
+        sc = Scenario.from_dict(scenario) if isinstance(scenario, dict) else Scenario.load(scenario)
+        over = {}
+        if start is not None:
+            over["start"] = dt.datetime.fromtimestamp(start, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.duration_s = sc.duration_s
+        self.plant, _ = build(sc, seed, overrides=over, outputs=[_Callback()], speed=speed)
+        self.plant.warmup()
+        ScenarioRunner(self.plant, sc)
+        self._commands = CommandProcessor(self.plant)
+
+    def run(self, seconds: float | None = None) -> None:
+        self.plant.run(self.duration_s if seconds is None else seconds)
+
+    def send(self, cmd: dict[str, Any]) -> None:
+        self._commands.submit(cmd)
 
 
-def write_csv(samples: list[Sample], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(CSV_FIELDS)
-        for s in samples:
-            w.writerow([f"{s.ts:.3f}", s.seq, s.asset_id, *("" if s.values.get(c) is None else s.values[c] for c in CHANNELS), s.flags])
+class MqttSource:
+    """Listens to a steelsim running elsewhere (e.g. `docker compose up` in simulator/)."""
+
+    TOPICS = ("plant/{}/+/+/telemetry", "plant/{}/+/+/events", "plant/{}/commands/ack")
+
+    def __init__(self, host: str, port: int, plant_id: str):
+        import paho.mqtt.client as mqtt
+
+        self.plant_id = plant_id
+        self.q: queue.Queue[bytes] = queue.Queue()
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        self.client.on_message = lambda _c, _u, m: self.q.put(m.payload)
+        self.client.on_connect = lambda c, *_: [c.subscribe(t.format(plant_id), qos=1) for t in self.TOPICS]
+        self.client.connect(host, port)
+        self.client.loop_start()
+
+    def run(self, on_message: OnMessage) -> None:
+        try:
+            while True:
+                try:
+                    on_message(json.loads(self.q.get(timeout=1.0)))
+                except queue.Empty:
+                    continue
+        finally:
+            self.client.loop_stop()
+            self.client.disconnect()
+
+    def send(self, cmd: dict[str, Any]) -> None:
+        self.client.publish(f"plant/{self.plant_id}/commands", json.dumps(cmd), qos=1)
 
 
-def csv_replay(path: Path) -> Iterator[Sample]:
-    with open(path, newline="") as f:
-        for row in csv.DictReader(f):
-            yield Sample(
-                ts=float(row["ts"]),
-                seq=int(row["seq"]),
-                asset_id=row["asset_id"],
-                values={c: (float(row[c]) if row.get(c) not in (None, "") else None) for c in CHANNELS},
-                flags=int(row.get("flags") or 0),
-            )
-
-
-def write_truth(truth: dict, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(truth, indent=2))
+def send_approved(mem, experiment_id: str, send: OnMessage) -> None:
+    """Forward fixes a human approved (in the dashboard, API or CLI) to the plant."""
+    rows = mem.commands(experiment_id=experiment_id, status="approved")
+    for c in rows:
+        mem.set_command_status(c["command_id"], "sent")
+    if rows:
+        mem.commit()
+    for c in rows:
+        send({"cmd_id": f"ibb-{c['command_id']}", **c["command"]})

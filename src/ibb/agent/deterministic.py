@@ -1,45 +1,28 @@
 """Deterministic investigator: follows the investigation protocol with the bounded tools, no LLM.
 
-Always available (offline, reproducible), and used as the evaluation reference and as the
-fallback when the LLM is unavailable. Its `mode` selects the ablation level:
+Always available, reproducible, and the fallback when the LLM is unavailable. `mode` selects the ablation level:
 
-  threshold        - largest single-sensor deviation mapped to a cause (alerts only)
-  anomaly_profile  - cross-sensor deviation profile + KB, no temporal order, no history
-  current_incident - full KB incl. temporal order, current incident only (no history)
-  full             - current_incident + similar confirmed historical cases
+  threshold        - the event furthest past its limit decides (alarm list only)
+  anomaly_profile  - all events against the knowledge base, no time order, no history
+  current_incident - + which event came first
+  full             - + similar confirmed past incidents
 """
 
 from __future__ import annotations
 
-from ..investigation_tools.knowledge import FAULT_KB
+from ..investigation_tools.knowledge import FAULT_KB, causes_for
 from ..investigation_tools.tools import InvestigationTools
+from ..schema import UNIT_NAMES
 
 MODES = ("threshold", "anomaly_profile", "current_incident", "full")
 
-THRESHOLD_MAP = {
-    "vib_rms_mean": "mechanical_imbalance",
-    "vib_crest": "loose_mounting",
-    "current_a_mean": "increased_load",
-    "temp_c_slope": "increased_load",
-    "rpm_mean": "increased_load",
-    "rpm_cv": "loose_mounting",
-    "flow_lpm_mean": "restricted_flow",
-}
-
 
 def _describe(ev: dict) -> str:
-    dev = ev.get("deviation")
-    base = ev.get("baseline_value")
-    s = f"{ev['event_type'].replace('_', ' ')} on {ev['sensor']}"
-    if ev["detector"].startswith("iforest"):
-        return s + f" sensors: isolation-forest score {ev['observed_value']} (threshold {base})"
-    if base is not None and ev.get("observed_value") is not None:
-        s += f": {ev['feature']} {ev['observed_value']} vs baseline {base}"
-    elif ev.get("observed_value") is not None:
-        s += f": {ev['feature']} = {ev['observed_value']}"
-    if dev is not None and ev["event_type"] not in ("sensor_dropout",):
-        s += f" (deviation {dev})"
-    return s
+    s = ev["event_type"].replace("_", " ") + (f" ({ev['component']})" if ev["component"] else "")
+    if ev["event_type"] in ("sensor_frozen", "sensor_dropout"):
+        return s
+    s += f": {ev['indicator']} = {ev['peak_value']}"
+    return s + (f", normally {ev['normal_value']}" if ev["normal_value"] is not None else "")
 
 
 def investigate_deterministic(tools: InvestigationTools, incident_id: int, mode: str, min_conf: float,
@@ -47,89 +30,52 @@ def investigate_deterministic(tools: InvestigationTools, incident_id: int, mode:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     overview = tools.call("get_incident_overview", {"incident_id": incident_id})
-    timeline = tools.call("get_incident_timeline", {"incident_id": incident_id})
-    health = tools.call("check_sensor_health", {"incident_id": incident_id})
-    events = timeline["events"]
-    tl = [{"event_id": e["event_id"], "t_offset_s": e["t_offset_s"], "description": _describe(e)} for e in events]
-    caveats: list[str] = []
-    if health["suspect_channels"]:
-        caveats.append(f"Suspect sensor channels: {', '.join(health['suspect_channels'])}; "
-                       "evidence from them is not treated as machine evidence.")
+    events = tools.call("get_incident_timeline", {"incident_id": incident_id})["events"]
+    report = {"incident_id": incident_id, "similar_incidents": [], "missing_evidence": [], "caveats": [],
+              "timeline": [{"event_id": e["event_id"], "t_offset_min": e["t_offset_min"], "description": _describe(e)}
+                           for e in events]}
 
     if mode == "threshold":
-        sig = tools._signature(tools._incident(incident_id))
-        prof = {k: v for k, v in sig.get("profile", {}).items() if k in THRESHOLD_MAP}
-        if any(e["event_type"].startswith("sensor_") for e in events):
-            cause = "sensor_fault"
-        elif prof:
-            cause = THRESHOLD_MAP[max(prof, key=lambda k: abs(prof[k]))]
-        else:
-            cause = "mechanical_imbalance"
-        sup = [e["event_id"] for e in events]
-        report = {
-            "incident_id": incident_id, "verdict": "diagnosed",
-            "summary": f"Threshold baseline: largest deviation maps to {cause}.",
-            "timeline": tl,
-            "hypotheses": [{"cause": cause, "rank": 1, "confidence": 1.0, "supporting_event_ids": sup,
-                            "contradicting_event_ids": [], "reasoning": "largest single-feature deviation (threshold alerts only)"}],
-            "similar_incidents": [], "recommended_inspections": FAULT_KB[cause]["inspection"],
-            "missing_evidence": [], "caveats": ["Baseline method: no temporal reasoning, no history."],
-        }
-        return report
+        worst = max(events, key=lambda e: e["times_limit"])
+        causes = causes_for(overview["unit"])
+        cause = max(causes, key=lambda c: FAULT_KB[c]["expected"].get(worst["event_type"], 0.0))
+        return {**report, "verdict": "diagnosed", "summary": f"Largest alarm is {worst['event_type']} [E{worst['event_id']}].",
+                "hypotheses": [{"cause": cause, "rank": 1, "confidence": 1.0, "supporting_event_ids": [worst["event_id"]],
+                                "contradicting_event_ids": [], "reasoning": "largest single alarm only"}],
+                "recommended_inspections": FAULT_KB[cause]["inspection"],
+                "caveats": ["Baseline method: no combined evidence, time order or history."]}
 
-    similar = {"similar": []}
-    maint = {"maintenance": []}
-    if mode == "full":
-        similar = tools.call("find_similar_incidents", {"incident_id": incident_id, "k": 5})
-        maint = tools.call("get_maintenance_history", {"incident_id": incident_id, "limit": 10})
-    ev = tools.call("evaluate_hypotheses", {"incident_id": incident_id,
-                                            "use_temporal_order": mode in ("current_incident", "full"),
+    context = tools.call("get_process_context", {"incident_id": incident_id})
+    ev = tools.call("evaluate_hypotheses", {"incident_id": incident_id, "use_temporal_order": mode != "anomaly_profile",
                                             "use_history": mode == "full"})
     hyps = ev["hypotheses"][:4]
-    for h in hyps:
-        kb = FAULT_KB[h["cause"]]
-        h["reasoning"] = kb["description"] + " Checks: " + "; ".join(h["checks"][:6])
-    top = hyps[0]
-    second = hyps[1] if len(hyps) > 1 else None
+    top, second = hyps[0], (hyps[1] if len(hyps) > 1 else None)
     margin = top["confidence"] - (second["confidence"] if second else 0.0)
     inconclusive = top["confidence"] < min_conf or margin < min_margin
-    first_id = timeline.get("earliest_machine_event_id")
-    first_ev = next((e for e in events if e["event_id"] == first_id), None)
 
-    sensors = [x for x in overview["sensors_involved"] if x != "multi"]
-    parts = [f"{overview['n_events']} events across {', '.join(sensors)}."]
-    if first_ev:
-        parts.append(f"Earliest machine-level deviation: {first_ev['event_type']} [E{first_ev['event_id']}].")
+    first = events[0]
+    parts = [f"{UNIT_NAMES[overview['unit']]}: {len(events)} abnormal event(s). First sign: {_describe(first)} [E{first['event_id']}]."]
     if inconclusive:
-        parts.append(f"Evidence does not clearly separate {top['cause']} ({top['confidence']:.2f})"
-                     + (f" from {second['cause']} ({second['confidence']:.2f})." if second else "."))
+        parts.append("The evidence does not clearly point to one cause.")
+        report["missing_evidence"] = [FAULT_KB[h["cause"]]["inspection"][0] for h in hyps[:2]]
     else:
-        parts.append(f"Leading hypothesis: {top['cause']} (confidence {top['confidence']:.2f}), supported by "
-                     + ", ".join(f"[E{i}]" for i in top["supporting_event_ids"][:5]) + ".")
-    if similar["similar"]:
-        best = similar["similar"][0]
-        parts.append(f"Most similar confirmed incident #{best['incident_id']} (sim {best['similarity']:.2f}) "
-                     f"was {best['confirmed_cause']}.")
-
-    inspections = list(FAULT_KB[top["cause"]]["inspection"])
-    if second and inconclusive:
-        inspections += FAULT_KB[second["cause"]]["inspection"][:1]
-    missing = ev.get("disambiguation_suggestions", []) if inconclusive else []
-    if maint["maintenance"]:
-        caveats.append(f"{len(maint['maintenance'])} prior maintenance records reviewed.")
-
+        parts.append(FAULT_KB[top["cause"]]["description"])
+    if ev["similar_incidents"]:
+        best = ev["similar_incidents"][0]
+        parts.append(f"Most similar confirmed incident: #{best['incident_id']} ({best['confirmed_cause'].replace('_', ' ')}, "
+                     f"similarity {best['similarity']:.2f}).")
+    others = sorted({f"{o['unit']} ({o['event_type'].replace('_', ' ')})" for o in context["abnormal_on_other_units"]})
+    if others:
+        report["caveats"].append("Also abnormal around the same time: " + ", ".join(others) + ".")
     return {
-        "incident_id": incident_id,
+        **report,
         "verdict": "inconclusive" if inconclusive else "diagnosed",
         "summary": " ".join(parts),
-        "timeline": tl,
         "hypotheses": [{"cause": h["cause"], "rank": i, "confidence": h["confidence"],
                         "supporting_event_ids": h["supporting_event_ids"],
-                        "contradicting_event_ids": h["contradicting_event_ids"], "reasoning": h["reasoning"]}
-                       for i, h in enumerate(hyps, 1)],
-        "similar_incidents": [{"incident_id": s["incident_id"], "similarity": s["similarity"],
-                               "confirmed_cause": s["confirmed_cause"]} for s in similar["similar"][:5]],
-        "recommended_inspections": inspections,
-        "missing_evidence": missing,
-        "caveats": caveats,
+                        "contradicting_event_ids": h["contradicting_event_ids"],
+                        "reasoning": "; ".join(h["checks"]) or "no matching evidence"} for i, h in enumerate(hyps, 1)],
+        "similar_incidents": [{k: s[k] for k in ("incident_id", "similarity", "confirmed_cause")}
+                              for s in ev["similar_incidents"]],
+        "recommended_inspections": list(FAULT_KB[top["cause"]]["inspection"]),
     }

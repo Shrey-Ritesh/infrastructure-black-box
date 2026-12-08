@@ -18,6 +18,9 @@ Q_out  = heat carried to product, water or flue gas
 Integrated with explicit Euler at `dt = 0.5 s`. Where a unit is stiff (fast water circuits next to
 slow refractory), use sub-steps or an implicit step for that lump.
 
+While a ladle pours, its lid is on and its lining is soaked, so losses are lower and shrink with the steel
+left: about 24 °C over a 55 min pour. The ladle furnace aim temperature allows 22 °C for this.
+
 ## 2. Radiation (furnaces, strand, strip)
 
 ```
@@ -50,6 +53,8 @@ L ≈ 270 kJ/kg (steel)
 ## 5. Mass balances
 
 - Tundish: `dM/dt = ṁ_ladle − ṁ_strand`, with `ṁ_strand = ρ · width · thickness · v_cast`.
+  Temperature and liquidus both mix with the incoming ladle steel (well-mixed tundish), so superheat stays
+  continuous through a grade change in sequence.
 - Mould level: `A_mould · dh/dt = Q_in(stopper) − Q_out(v_cast)`.
 - Rolling: `thickness × speed` is constant through the finishing stands (mass flow).
 

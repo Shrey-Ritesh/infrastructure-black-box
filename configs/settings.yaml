@@ -1,5 +1,7 @@
 database:
-  path: data/blackbox.db
+  path: data/steel.db
+
+plant_id: steel01
 
 agent:
   # deterministic: rule + history based investigator, no LLM, no network (always available)
@@ -13,6 +15,10 @@ agent:
   min_confidence: 0.45
   min_margin: 0.12
   similar_cases_k: 5
+
+mqtt:
+  host: localhost
+  port: 1883
 
 reports:
   incident_dir: reports/incident_reports

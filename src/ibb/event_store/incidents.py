@@ -1,122 +1,87 @@
-"""Incident lifecycle and event relationships.
+"""Incident lifecycle for one plant unit.
 
-Trigger (configs/thresholds.yaml -> incidents):
-  * >= min_distinct_event_types distinct machine-event types started within lookback_s, or
-  * any 'critical' event, or
-  * any data-quality event (a suspect sensor must be investigated before trusting the data).
-Events from the lookback period are pulled into the incident so the timeline shows what
-happened *before* the trigger. An incident closes when no event has been active for
-close_after_quiet_s (or at end of run).
-
-Relationships stored: PRECEDED_BY (temporal order) and CO_OCCURRED_WITH (start within
-co_occur_s). These are temporal facts, not causal claims.
+Any non-supporting event opens an incident; recent earlier events are pulled in so the timeline shows what
+came first. It is investigated while still open (so a fix can be approved) and closes once the unit has been
+quiet for close_after_quiet_s. Links between events are temporal facts, not causal claims.
 """
 
 from __future__ import annotations
 
-from ..config import Config
 from ..memory.db import Memory
 from ..schema import Event, Incident
 
-CO_OCCUR_S = 10.0
-SUPPORTING_ONLY = {"multivariate_anomaly"}  # never triggers on its own
+CO_OCCUR_S = 180.0
 
 
 class IncidentManager:
-    def __init__(self, cfg: Config, memory: Memory, experiment_id: str, asset_id: str,
-                 ground_truth_label: str | None = None):
-        c = cfg.thresholds["incidents"]
-        self.min_distinct = int(c["min_distinct_event_types"])
-        self.lookback = float(c["lookback_s"])
-        self.quiet = float(c["close_after_quiet_s"])
-        self.mem = memory
-        self.experiment_id = experiment_id
-        self.asset_id = asset_id
-        self.gt = ground_truth_label
+    def __init__(self, cfg: dict, mem: Memory, experiment_id: str, asset: str, ground_truth_label: str | None = None):
+        self.lookback = float(cfg["lookback_s"])
+        self.quiet = float(cfg["close_after_quiet_s"])
+        self.investigate_after = float(cfg["investigate_after_s"])
+        self.mem, self.experiment_id, self.asset, self.gt = mem, experiment_id, asset, ground_truth_label
         self.recent: list[Event] = []
         self.open: Incident | None = None
+        self.opened_at = 0.0
         self.closed: list[Incident] = []
+        self._types_investigated: set[str] | None = None
 
-    def _should_trigger(self, now: float) -> str | None:
-        window = [e for e in self.recent if e.start_time >= now - self.lookback]
-        crit = [e for e in window if e.severity == "critical"]
-        if crit:
-            return f"critical event: {crit[0].event_type}"
-        dq = [e for e in window if e.is_data_quality]
-        if dq:
-            return f"data-quality event: {dq[0].event_type} ({dq[0].sensor_name})"
-        types = {e.event_type for e in window if e.event_type not in SUPPORTING_ONLY}
-        if len(types) >= self.min_distinct:
-            return f"{len(types)} distinct abnormal event types: {', '.join(sorted(types))}"
-        return None
+    def _types(self) -> set[str]:
+        return {e.event_type for e in self.mem.events_by_ids(self.open.event_ids)} if self.open else set()
 
-    def on_event(self, e: Event, is_new: bool, now: float) -> Incident | None:
-        """Call for every created/updated event. Returns an incident when one is opened."""
-        if is_new:
-            self.recent.append(e)
-            self.recent = [x for x in self.recent if x.start_time >= now - 2 * self.lookback or x.end_time is None]
+    def on_event(self, e: Event, is_new: bool, now: float) -> None:
+        if not is_new:
+            return
+        self.recent = [x for x in self.recent if x.end_time is None or x.end_time >= now - self.lookback] + [e]
         if self.open is not None:
-            if e.event_id not in self.open.event_ids:
-                self.open.event_ids.append(e.event_id)
+            self.open.event_ids.append(e.event_id)
             if e.severity == "critical":
                 self.open.severity = "critical"
-            return None
-        if not is_new:
-            return None
-        trig = self._should_trigger(now)
-        if trig is None:
-            return None
-        members = [x for x in self.recent if x.start_time >= now - self.lookback]
-        self.open = Incident(
-            incident_id=None, asset_id=self.asset_id, experiment_id=self.experiment_id,
-            start_time=min(x.start_time for x in members), end_time=None,
-            severity="critical" if any(x.severity == "critical" for x in members) else "warning",
-            status="open", trigger=trig, event_ids=[x.event_id for x in members], ground_truth_label=self.gt,
-        )
+            self.mem.save_incident(self.open)
+            return
+        if e.details.get("supporting"):
+            return
+        taken = {i for inc in self.closed for i in inc.event_ids}
+        members = [x for x in self.recent if x.event_id not in taken]
+        self.open = Incident(None, self.asset, self.experiment_id, min(x.start_time for x in members), None,
+                             "critical" if any(x.severity == "critical" for x in members) else "warning", "open",
+                             f"{e.event_type}{f' ({e.component})' if e.component else ''}",
+                             [x.event_id for x in members], self.gt)
+        self.opened_at, self._types_investigated = now, None
         self.mem.save_incident(self.open)
-        return self.open
 
-    def tick(self, now: float, active_events: list[Event]) -> Incident | None:
-        """Call once per window. Closes the open incident after a quiet period."""
+    def tick(self, now: float, active: list[Event]) -> tuple[Incident | None, bool]:
+        """Call once per window. Returns (incident that needs investigating now, whether it just closed)."""
         if self.open is None:
-            return None
-        if active_events:
-            return None
-        evs = self.mem.events_by_ids(self.open.event_ids)
-        last_end = max((e.end_time or now) for e in evs) if evs else now
-        if now - last_end >= self.quiet:
-            return self._close(last_end)
-        return None
+            return None, False
+        if not active:
+            last = max((e.end_time or now) for e in self.mem.events_by_ids(self.open.event_ids))
+            if now - last >= self.quiet:
+                return self.close(last)
+        if self._types_investigated is None and now - self.opened_at >= self.investigate_after:
+            self._types_investigated = self._types()
+            link_incident_events(self.mem, self.mem.events_by_ids(self.open.event_ids))
+            return self.open, False
+        return None, False
 
-    def flush(self, end_ts: float) -> Incident | None:
+    def close(self, end: float) -> tuple[Incident | None, bool]:
+        """Close the open incident. It is (re)investigated if it never was, or if new kinds of evidence appeared."""
         if self.open is None:
-            return None
-        return self._close(end_ts)
-
-    def _close(self, end_ts: float) -> Incident:
+            return None, False
         inc = self.open
-        assert inc is not None
-        evs = self.mem.events_by_ids(inc.event_ids)
-        inc.end_time = max([end_ts, *[(e.end_time or end_ts) for e in evs]])
-        inc.status = "awaiting_investigation"
+        inc.end_time = end
+        link_incident_events(self.mem, self.mem.events_by_ids(inc.event_ids))
         self.mem.save_incident(inc)
-        link_incident_events(self.mem, evs)
+        needs = self._types_investigated is None or self._types() != self._types_investigated
+        reviewed = self.mem.incident(inc.incident_id)["status"] in ("confirmed", "corrected", "inconclusive")
         self.closed.append(inc)
         self.open = None
-        return inc
+        return (inc if needs and not reviewed else None), True
 
 
 def link_incident_events(mem: Memory, events: list[Event]) -> None:
     evs = sorted(events, key=lambda e: (e.start_time, e.event_id))
-    for i, a in enumerate(evs):
-        for b in evs[i + 1:]:
-            dt = b.start_time - a.start_time
-            if dt <= CO_OCCUR_S:
-                mem.add_event_link(b.event_id, a.event_id, "CO_OCCURRED_WITH", 1.0,
-                                   f"started {dt:.0f}s apart")
-    # PRECEDED_BY chain between consecutive (non co-occurring) events
     for a, b in zip(evs, evs[1:]):
-        dt = b.start_time - a.start_time
-        if dt > CO_OCCUR_S:
-            mem.add_event_link(b.event_id, a.event_id, "PRECEDED_BY", 1.0,
-                               f"{a.event_type} began {dt:.0f}s earlier (temporal order only, not causation)")
+        gap = b.start_time - a.start_time
+        rel = "CO_OCCURRED_WITH" if gap <= CO_OCCUR_S else "PRECEDED_BY"
+        mem.add_event_link(b.event_id, a.event_id, rel, 1.0,
+                           f"{a.event_type} began {gap / 60:.0f} min earlier (temporal order only, not causation)")

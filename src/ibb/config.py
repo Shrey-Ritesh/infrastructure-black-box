@@ -25,21 +25,12 @@ def _load(name: str) -> dict[str, Any]:
 
 @dataclass
 class Config:
-    sensors: dict[str, Any] = field(default_factory=dict)
     thresholds: dict[str, Any] = field(default_factory=dict)
     settings: dict[str, Any] = field(default_factory=dict)
 
     @property
-    def asset_id(self) -> str:
-        return self.sensors["asset"]["asset_id"]
-
-    @property
-    def sample_rate_hz(self) -> float:
-        return float(self.sensors.get("sample_rate_hz", 10))
-
-    @property
-    def channels(self) -> dict[str, dict[str, Any]]:
-        return self.sensors["channels"]
+    def plant_id(self) -> str:
+        return self.settings["plant_id"]
 
     @property
     def db_path(self) -> Path:
@@ -56,7 +47,6 @@ class Config:
 
 def load_config() -> Config:
     return Config(
-        sensors=_load("sensors.yaml"),
         thresholds=_load("thresholds.yaml"),
         settings=_load("settings.yaml"),
     )

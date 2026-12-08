@@ -8,11 +8,13 @@ from pathlib import Path
 from ..config import Config
 from ..detection.baseline import Baseline
 from ..memory.db import Memory
+from ..investigation_tools.knowledge import propose_fix
 from ..investigation_tools.tools import InvestigationTools, ToolContext
+from ..schema import unit_of
 from .deterministic import MODES, investigate_deterministic
 from .report import render_markdown, validate_report
 
-DETERMINISTIC_VERSION = "deterministic-kb-v1"
+DETERMINISTIC_VERSION = "deterministic-steel-v1"
 
 
 def investigate(cfg: Config, mem: Memory, incident_id: int, baseline: Baseline | None, mode: str | None = None,
@@ -34,7 +36,6 @@ def investigate(cfg: Config, mem: Memory, incident_id: int, baseline: Baseline |
     warnings: list[str] = []
     meta: dict = {}
 
-    mem.set_incident_status(incident_id, "investigating")
     if mode == "llm":
         from .llm import LLMInvestigationError, investigate_llm
 
@@ -67,11 +68,17 @@ def investigate(cfg: Config, mem: Memory, incident_id: int, baseline: Baseline |
         if w not in report.setdefault("caveats", []):
             report["caveats"].append(w)
 
+    # The fix always comes from the knowledge base and the recorded events, never from free text by the LLM.
+    inc = mem.incident(incident_id)
+    top = min(report["hypotheses"], key=lambda h: h["rank"])
+    report["proposed_fix"] = propose_fix(top["cause"], unit_of(inc["asset_id"]), mem.events_by_ids(inc["event_ids"]))
+
     duration = time.time() - t0
     validation = {"warnings": warnings, **meta}
     inv_id = mem.save_investigation(incident_id, mode, model_version, report["verdict"], report, ctx.trace,
                                     validation, duration)
-    mem.set_incident_status(incident_id, "awaiting_review")
+    if mem.incident(incident_id)["status"] == "open":       # never undo a human review
+        mem.set_incident_status(incident_id, "awaiting_review")
     mem.commit()
 
     inc = mem.incident(incident_id)
