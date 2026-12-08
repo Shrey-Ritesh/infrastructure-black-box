@@ -81,7 +81,7 @@ once, faults that look alike, or faults missing from the knowledge base.
 
 ## ML classifier
 
-A Random Forest per plant unit, trained on 417 simulated runs, gives a second opinion on every incident and can raise alerts for mild faults. On 173 separate
+A Random Forest per plant unit, trained on 437 simulated runs, gives a second opinion on every incident and can raise alerts for mild faults. On 173 separate
 test runs with a fault it named the right cause in 156, against 104 for the rules. It is much better on mild faults and
 on faulty gauges that imitate a fault, but it got all 12 cases with gauge types it had never seen wrong. Full results
 and limits: [docs/ml_results.md](docs/ml_results.md).
