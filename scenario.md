@@ -55,7 +55,7 @@ ibb live --scenario reheat_air_meter_error --speed 120
 
 # Blocked argon plug
 ibb live --scenario lf_porous_plug_wear --speed 180
-  
+
 # Cooling water trouble
 ibb live --scenario utilities_constrained --speed 180
 
@@ -116,6 +116,8 @@ ibb approve 16             # approve its fix (only while the plant is running)
 - All 18 passed the simulator's own checks (`simulator/docs/SCENARIO_RESULTS.md`).
 - `ibb` found the main fault in all 8 problem scenarios, and raised no alarm in the 10 normal ones. Other random seeds
   can give a false alarm now and then.
-- **A week of wear** raises many alerts (about 25 in the week). Not a good one to present.
-- Run live from alert to approved repair: **Blocked spray nozzles** and **Blocked argon plug**. Try any other once before
-  presenting it.
+- All 8 problem scenarios were run live, approving each proposed fix. Two to know about:
+  - **A week of wear** raises more than 20 alerts, and a few are vague ML "sensor fault" alerts with no fix to approve.
+    Not a good one to present.
+  - **Faulty sensors:** three of the four are found and repaired. The noisy mould level sensor is not named, so the
+    caster incident stays on "Fix applied, checking".

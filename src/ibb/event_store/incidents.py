@@ -31,7 +31,16 @@ class IncidentManager:
 
     def ml_may_raise(self) -> bool:
         """ML alerts open or extend their own incidents, never one the rules are already handling."""
-        return self.open is None or all(t.startswith(ML_PREFIX) for t in self._types())
+        return self.open is None or self._repaired() or all(t.startswith(ML_PREFIX) for t in self._types())
+
+    def _repaired(self) -> bool:
+        """The approved fix was applied and the main readings recovered, so anything new is a new problem.
+
+        ML alerts are ignored: they need half an hour of new readings to clear."""
+        cmds = [c for c in self.mem.commands(incident_id=self.open.incident_id) if c["status"] != "rejected"]
+        return (bool(cmds) and all(c["status"] == "applied" for c in cmds)
+                and all(e.end_time is not None for e in self.mem.events_by_ids(self.open.event_ids)
+                        if not e.details.get("supporting") and not e.event_type.startswith(ML_PREFIX)))
 
     def _evidence_after_ml(self) -> bool:
         """Investigated on an ML alert alone, and now an alarm limit has been passed too."""
@@ -44,6 +53,8 @@ class IncidentManager:
         if not is_new:
             return
         self.recent = [x for x in self.recent if x.end_time is None or x.end_time >= now - self.lookback] + [e]
+        if self.open is not None and not e.details.get("supporting") and self._repaired():
+            self.close(max(x.end_time or now for x in self.mem.events_by_ids(self.open.event_ids)))
         if self.open is not None:
             self.open.event_ids.append(e.event_id)
             if e.severity == "critical":
